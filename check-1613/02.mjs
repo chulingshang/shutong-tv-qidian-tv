@@ -1,0 +1,1 @@
+const t=await taskSpace(7),p=t.page('p1');console.log((await p.snapshot()).slice(0,600));console.log(await p.evaluate(()=>[document.title,document.querySelectorAll('a[href*="/chapter/"]').length,document.querySelector('a[href*="/chapter/"]')?.href,document.querySelector('meta[property="og:novel:book_name"]')?.content,document.querySelectorAll('.volume').length]));

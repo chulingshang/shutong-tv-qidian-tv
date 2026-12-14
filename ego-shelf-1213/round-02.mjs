@@ -1,0 +1,1 @@
+const task=await taskSpace(11);const p=task.page('p1');await p.goto('https://www.qidian.com/');console.log((await p.snapshot()).split('\n').filter(s=>/我的书架|人机验证|安全验证|被拒绝/.test(s)).slice(0,3));console.log(await p.evaluate(()=>[...document.links].filter(a=>a.innerText.includes('我的书架')).map(a=>a.origin+a.pathname)));

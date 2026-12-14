@@ -1,0 +1,41 @@
+{
+  "screens": {
+    "index.html": {
+      "original": {
+        "kind": "bigscreen",
+        "size": "1920x1080"
+      }
+    },
+    "shelf.html": {
+      "original": {
+        "kind": "bigscreen",
+        "size": "1920x1080"
+      }
+    },
+    "rank.html": {
+      "original": {
+        "kind": "bigscreen",
+        "size": "1920x1080"
+      }
+    },
+    "detail.html": {
+      "original": {
+        "kind": "bigscreen",
+        "size": "1920x1080"
+      }
+    },
+    "read.html": {
+      "original": {
+        "kind": "bigscreen",
+        "size": "1920x1080"
+      }
+    },
+    "menu.html": {
+      "original": {
+        "kind": "bigscreen",
+        "size": "1920x1080"
+      }
+    }
+  },
+  "format": "dsh-design-studio/page-settings@1"
+}

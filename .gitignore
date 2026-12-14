@@ -1,0 +1,12 @@
+# 构建产物与大型工具链不上传
+out/
+gecko/build/
+gecko/.gradle/
+.gradle/
+build/
+*.apk
+*.aab
+local.properties
+
+private/
+rollback-010/

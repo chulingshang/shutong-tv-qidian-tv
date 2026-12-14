@@ -1,0 +1,36 @@
+from pathlib import Path
+import shutil
+base=Path(__file__).resolve().parent
+src=base.parent/'src';dest=base/'src/main/java/cn/shutong/tvreader';dest.mkdir(parents=True,exist_ok=True)
+s=(src/'Main.java').read_text('utf8').replace('import android.webkit.*;', 'import org.mozilla.geckoview.*;').replace('WebView web; String script;', 'GeckoView web;').replace('Runnable retry;', '')
+def splice(a,b,t=''):
+ global s
+ i=s.index(a);j=s.index(b,i);s=s[:i]+t+s[j:]
+splice('  try{BufferedReader','  home();');splice(' void stop()', ' void toast');splice('if(website&&(k==82','return super.dispatchKeyEvent');splice('if(website&&(k==KEYCODE_MENU','if(loading&&k!=KEYCODE_BACK');splice(' void load(', ' class Reader extends', (base/'loader.inc').read_text('utf8'))
+s=s.replace('void show(View v){','void show(View v){logState("show "+v.getClass().getSimpleName());').replace('void save(){prefs','void save(){logState("chapter="+chapter+" page="+p);prefs').replace('"阅览室"','"阅览室 · A"')
+shared=(base/'design.inc').read_text('utf8')
+ui=(base/'folio.inc').read_text('utf8')+'\n'+(base/'shelf.inc').read_text('utf8')
+splice(' void grid(', ' void fetchList(',ui+'\n'+shared[shared.index(' final android.util.LruCache'):shared.index(' View jacket(')]+shared[shared.index(' void fetchCover('):shared.index(' String intro(')]+(base/'desk.inc').read_text('utf8')+(base/'account.inc').read_text('utf8')+'\n')
+s=s.replace('void show(View v){','void show(View v){dismissPanel();').replace('public void onBackPressed(){','public void onBackPressed(){if(authPage){stop();checkAccount();return;}if(panel!=null&&!loading&&!website){dismissPanel();return;}')
+s=s.replace(' void open(JSONArray b){book=b;', ''' void open(JSONArray b){open(b,false);}
+ void opened(boolean resume){details();if(resume)read(saved(),prefs.getInt("pos"+id(),0));}
+  void open(JSONArray b,boolean resume){book=b;''').replace('put(false));details();return;', 'put(false));opened(resume);return;').replace('put(x.optString(1)).put(b.optString(3));chapters=x.optJSONArray(2);details();','put(x.optString(1).isEmpty()?b.optString(2):x.optString(1)).put(b.optString(3).trim().isEmpty()?x.optString(3):b.optString(3));chapters=x.optJSONArray(2);opened(resume);')
+splice(' boolean detail,toc;',' void contents(', ' boolean detail,toc;\n')
+splice('if(id().equals("demo")){StringBuilder', 'load("/chapter/', 'if(id().equals("demo")){display(i,offset,sample(i));return;}\n  ')
+s=s[:s.index(' class Reader extends')]+(base/'reading.inc').read_text('utf8')+'\n}\n'
+s=s.replace('if(i==5){detail=toc=false;home();','if(i==5){showShelf();').replace('busy=label("正在读取起点公开页…  返回可取消",24,MINT)','busy=label("正在读取起点公开页…  返回可取消",20,RED)').replace('busy.setBackgroundColor(BG)','busy.setBackgroundColor(PAPER)')
+s=s.replace('root.setBackgroundColor(BG)','root.setBackgroundColor(PAPER)').replace('books=(JSONArray)val;section=name;', 'resetView();books=(JSONArray)val;section=name;')
+s=s.replace('onDestroy(){serial++;','onDestroy(){pool.shutdownNow();serial++;')
+splice(' void results()', ' void open(JSONArray b)', (base/'ranks.inc').read_text('utf8')+'\n')
+s=s.replace('int k=e.getKeyCode();if(reader!=null', '''int k=e.getKeyCode();
+  if(panel!=null&&!loading&&!website&&k==KEYCODE_MENU){if(e.getAction()==0&&e.getRepeatCount()==0)dismissPanel();return true;}
+  if(k==KEYCODE_MENU&&!loading&&!website&&!toc&&reader==null&&!onRanks()){
+   if(e.getAction()==0&&e.getRepeatCount()==0)extras();return true;
+  }
+  if(onRanks()&&(k==KEYCODE_MENU||k==KEYCODE_PAGE_UP||k==KEYCODE_PAGE_DOWN)){
+   if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){if(k==KEYCODE_MENU)chooseRank();else loadRank(ranking,rankPage+(k==KEYCODE_PAGE_UP?-1:1));}return true;
+  }
+  if(reader!=null''')
+assert 'if(onRanks()' in s and 'void loadRank(' in s and 'void details()' in s and 'void login()' in s and 'void open(JSONArray b,boolean resume)' in s and 'void read(int i,int offset)' in s
+(dest/'Main.java').write_text(s,'utf8');shutil.copyfile(src/'Pages.java',dest/'Pages.java')
+(base/'src/main/assets/reader/extract.js').write_text('const extract='+ (base.parent/'assets/source.js').read_text('utf8').replace("get(document,'.book-meta .author'),out]", """get(document,'.book-meta .author,.book-info .author'),out,(document.querySelector('meta[property="og:description"]')?.content||'').trim().slice(0,800)]""")+(base/'bridge.js').read_text('utf8'),'utf8')

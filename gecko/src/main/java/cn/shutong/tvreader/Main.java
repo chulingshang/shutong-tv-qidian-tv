@@ -1,0 +1,541 @@
+package cn.shutong.tvreader;
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.net.Uri;
+import android.os.*;
+import android.text.*;
+import android.view.*;
+import org.mozilla.geckoview.*;
+import android.widget.*;
+import org.json.*;
+import java.util.*;
+import java.io.*;
+import static android.view.KeyEvent.*;
+
+public class Main extends Activity {
+ static final int BG=0xff101d23,INK=0xfffaf3df,FAINT=0xffa8c3bf,MINT=0xff8ae1c3,CARD=0xff20343b;
+ static final String BASE="https://www.qidian.com";
+ SharedPreferences prefs; FrameLayout root; GeckoView web; float unit;
+ int serial; boolean loading,website; View current;  Handler h=new Handler();
+ JSONArray shelf,books,chapters,book; String section="",listUrl="",query=""; int selected,chapter,rankPage=1; Reader reader;
+ int px(float x){return Math.round(x*unit);}
+ public void onCreate(Bundle s){super.onCreate(s);unit=Math.min(getResources().getDisplayMetrics().widthPixels/1280f,getResources().getDisplayMetrics().heightPixels/720f);
+  prefs=getSharedPreferences("studio",0);try{shelf=new JSONArray(prefs.getString("shelf","[]"));}catch(Exception ex){shelf=new JSONArray();}
+  root=new FrameLayout(this);root.setBackgroundColor(PAPER);setContentView(root);
+  home();
+ }
+ void bar(){getWindow().getDecorView().setSystemUiVisibility(5894);}
+ public void onWindowFocusChanged(boolean f){super.onWindowFocusChanged(f);if(f)bar();}
+ TextView label(String t,int size,int color){TextView v=new TextView(this);v.setText(t);v.setTextColor(color);v.setTextSize(0,px(size));v.setGravity(Gravity.CENTER_VERTICAL);v.setIncludeFontPadding(false);return v;}
+ GradientDrawable tile(int c){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(px(13));return d;}
+ LinearLayout stack(int dir){LinearLayout l=new LinearLayout(this);l.setOrientation(dir);return l;}
+ void show(View v){dismissPanel();logState("show "+v.getClass().getSimpleName());if(current!=null)root.removeView(current);current=v;root.addView(v,-1,-1);v.requestFocus();bar();}
+ TextView busy;
+ void hideBusy(){if(busy!=null){root.removeView(busy);busy=null;}}
+ void toast(String t){Toast.makeText(this,t,Toast.LENGTH_SHORT).show();}
+ interface Pick{void pick(int index);}
+ interface Row{String[] row(int i);}
+ static final int RED=0xffb5222b,PAPER=0xfff5f2eb,TEXT=0xff151412,MUTED=0xff57534e,EDGE=0xff857e72;
+ Typeface song; Bitmap coast;
+ int dp(int n){return Math.round(n*unit/1.5f);}
+ String two(int i){return String.format(Locale.US,"%02d",i);}
+ String id(){return book.optString(0);}
+ String note(JSONArray b){return prefs.getString("note"+b.optString(0),b.optString(2)+"　/　未读");}
+ String intro(JSONArray b){return b.optString(0).equals("demo")?"邮差收到一封没有地址的信。循着信封上的潮线，她在灯塔背后发现了一条地图上没有的街道。每当潮水退去，那里的信箱里就多出一封写给未来的回信。":b.optString(3).trim();}
+ Bitmap image(String file){try(InputStream in=getAssets().open(file)){return BitmapFactory.decodeStream(in);}catch(IOException ex){logState("missing "+file);return null;}}
+ <T extends View>T at(FrameLayout box,T v,int x,int y,int w,int h){FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(dp(w),dp(h),Gravity.LEFT|Gravity.TOP);p.leftMargin=dp(x);p.topMargin=dp(y);box.addView(v,p);return v;}
+ TextView txt(FrameLayout box,String s,int x,int y,int w,int h,int size,int color,boolean serif){TextView t=label(s,16,color);t.setTextSize(0,dp(size));t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);if(serif)t.setTypeface(song);return at(box,t,x,y,w,h);}
+ void para(FrameLayout box,String s,int x,int y,int w,int count,int step){TextView t=txt(box,s,x,y,w,count*step,30,TEXT,true);t.setSingleLine(false);t.setMaxLines(count);t.setLineSpacing(dp(step)-t.getPaint().getFontSpacing(),1f);t.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);}
+ void rule(FrameLayout f,int x,int y,int w,int h,int color){at(f,new View(this),x,y,w,h).setBackgroundColor(color);}
+ void art(FrameLayout f,int x,int y,int w,int h){ImageView v=at(f,new ImageView(this),x,y,w,h);v.setScaleType(ImageView.ScaleType.FIT_XY);v.setImageBitmap(coast);}
+ GradientDrawable ink(int fill,int border,int weight){GradientDrawable d=new GradientDrawable();d.setColor(fill);if(weight>0)d.setStroke(dp(weight),border);return d;}
+ StateListDrawable highlight(int fill,int border,int weight){StateListDrawable d=new StateListDrawable();for(int state:new int[]{android.R.attr.state_focused,android.R.attr.state_selected,android.R.attr.state_pressed})d.addState(new int[]{state},ink(fill==RED?0xff991b20:0x12b5222b,fill==RED?TEXT:RED,4));d.addState(new int[]{},ink(fill,border,weight));return d;}
+ <T extends View>T tap(T v,Runnable action){v.setFocusable(true);v.setOnClickListener(k->action.run());v.setBackground(highlight(0,0,0));return v;}
+ TextView button(FrameLayout f,String title,int x,int y,boolean primary,Runnable action){TextView b=tap(txt(f,title,x,y,207,72,30,primary?0xfffcfbf8:TEXT,false),action);b.setGravity(Gravity.CENTER);b.setTypeface(Typeface.DEFAULT_BOLD);b.setBackground(highlight(primary?RED:0,TEXT,primary?0:1));return b;}
+ void resetView(){reader=null;detail=toc=false;}
+ JSONArray demo(){return new JSONArray().put("demo").put("山海邮局").put("书童 · 离线样章");}
+ FrameLayout sheet(int tab,String code,String hint){
+  FrameLayout f=new FrameLayout(this);f.setBackgroundColor(PAPER);
+  TextView mark=txt(f,"书",88,54,56,56,39,PAPER,true);mark.setGravity(Gravity.CENTER);mark.setBackgroundColor(RED);
+  txt(f,"书童",160,46,115,72,39,TEXT,true);
+  String[] titles={"书城","我的书架","排行榜"};int[] starts={346,473,660},width={61,121,92};
+  for(int j=0;j<3;j++){final int q=j;TextView nav=tap(txt(f,titles[j],starts[j]-10,42,width[j]+20,74,30,tab==j?RED:TEXT,false),()->{if(q==0)home();else if(q==1)showShelf();else if(onRanks())chooseRank();else loadRank("yuepiao",1);});nav.setGravity(Gravity.CENTER);if(j==tab){nav.setTypeface(Typeface.DEFAULT_BOLD);rule(f,starts[j],120,width[j],5,RED);}}
+  tap(txt(f,accountState.equals("yes")?"菜单　/　已登录":"菜单　/　搜索与账号",1450,46,382,72,24,MUTED,false),this::extras).setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+  rule(f,88,128,1744,2,TEXT);rule(f,88,132,1744,2,TEXT);rule(f,88,988,1744,2,TEXT);
+  txt(f,hint,88,1000,1360,52,24,MUTED,false);txt(f,code,1450,1000,382,52,24,RED,true).setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);return f;
+ }
+ void tick(FrameLayout f,String t,int x,int y,int w){rule(f,x,y+22,44,4,RED);txt(f,t,x+53,y,w-53,46,24,RED,true);}
+ void jacket(FrameLayout f,JSONArray b,int x,int y,int w,int h){
+  FrameLayout a=at(f,new FrameLayout(this),x,y,w,h);a.setBackgroundColor(0xffece7db);String key=b.optString(0);
+  if(key.equals("demo")){boolean big=w>400;rule(a,0,0,14,h,TEXT);txt(a,"山海邮局",54,42,w-60,big?104:58,big?76:39,TEXT,true).setLetterSpacing(.10f);art(a,14,big?243:137,w-14,big?248:204);txt(a,big?"书童　·　短篇小说":"书童　原创样章",54,h-85,w-60,50,24,MUTED,false);return;}
+  TextView title=txt(a,b.optString(1),6,0,w-12,h,w>300?36:21,TEXT,true);title.setGravity(Gravity.CENTER);title.setSingleLine(false);title.setMaxLines(4);
+  ImageView im=at(a,new ImageView(this),0,0,w,h);im.setScaleType(ImageView.ScaleType.CENTER_CROP);im.setTag(key);
+  if(key.startsWith("local"))im.setImageBitmap(image("folio/"+key.substring(5)+".png"));
+   else if(key.matches("[0-9]{1,15}"))im.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){public void onViewDetachedFromWindow(View v){}public void onViewAttachedToWindow(View v){fetchCover(im,key);}});
+ }
+ String shortChapter(String title){return title.replaceFirst("^第\\s*\\d+\\s*章\\s*[·、：]?\\s*","");}
+ void home(){
+  if(song==null){try{song=Typeface.createFromAsset(getAssets(),"folio.ttf");}catch(RuntimeException e){song=Typeface.SERIF;logState("font fallback");}coast=image("coast.png");}
+  resetView();section=listUrl="";book=null;
+  FrameLayout f=sheet(0,"01　/　书城","方向键　选择　　 OK　打开　　 返回　上一级　　 菜单　搜索与账号");
+  JSONArray recent=shelf.length()==0?demo():shelf.optJSONArray(0);String key=recent.optString(0);boolean saved=prefs.contains("cid"+key);
+  String note=saved?note(recent).split("   ·   ")[0]:"";
+  if(saved&&key.equals("demo"))note="第 "+two(savedDemo())+" 章";
+  tick(f,saved?"最近阅读　 /　 "+note:"精选试读",88,201,810);
+  String name=recent.optString(1);txt(f,name,88,244,831,100,Math.max(40,Math.min(76,810/Math.max(1,name.length()))),TEXT,true);
+  String excerpt=key.equals("demo")?"灯塔每隔七秒亮一次。第七次闪光时，\n她推开了那扇通往海上的门。":intro(recent);
+  para(f,excerpt.isEmpty()?recent.optString(2):excerpt,88,359,815,2,48);
+  TextView main=button(f,saved?"继续阅读":"开始试读",88,489,true,()->open(recent,true));
+  tap(txt(f,"作品详情　→",331,489,206,72,24,TEXT,false),()->open(recent));art(f,970,161,862,440);rule(f,88,628,1744,2,TEXT);
+  txt(f,"月票榜",88,635,220,88,39,TEXT,true);
+  tap(txt(f,"完整榜单　→",1620,647,212,68,24,TEXT,false),()->loadRank("yuepiao",1)).setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+  JSONArray monthly=null;try{monthly=new JSONArray(prefs.getString("monthly","[]"));}catch(JSONException ignored){}
+  String[] names={"请勿高考时渡劫","玄鉴仙族","让仙门再次伟大","神宠供应商"},authors={"最白的乌鸦","季越人","鹤守月满池","轻泉流响"};
+  boolean cache=monthly!=null&&monthly.length()>0;
+  txt(f,cache?"上次加载":"精选预览",254,649,194,64,24,MUTED,false);
+  for(int j=0;j<(cache?Math.min(4,monthly.length()):4);j++){
+   JSONArray b=cache?monthly.optJSONArray(j):new JSONArray().put("local"+j).put(names[j]).put(authors[j]);if(b==null)continue;
+   FrameLayout cell=at(f,new FrameLayout(this),88+444*j,733,412,180);jacket(cell,b,0,0,135,180);
+   txt(cell,two(j+1),156,18,240,44,24,RED,false).setTypeface(Typeface.MONOSPACE);
+   txt(cell,b.optString(1),156,62,254,52,30,TEXT,true);txt(cell,b.optString(2),156,116,254,44,24,MUTED,false);
+   tap(cell,()->{if(cache)open(b);else loadRank("yuepiao",1);});cell.setForeground(highlight(0,0,0));
+  }
+  show(f);main.requestFocus();logState("folio home");
+ }
+ int savedDemo(){String cid=prefs.getString("ciddemo","d1");return cid.equals("d2")?2:cid.equals("d3")?3:1;}
+ void details(){
+  detail=true;toc=false;reader=null;int i=saved();boolean sample=id().equals("demo");
+  FrameLayout f=sheet(-1,"04　/　作品详情","方向键　选择　　 OK　确认　　 返回　上一级");jacket(f,book,88,219,500,660);
+  tick(f,(sample?"短篇":"作品")+"　/　全 "+two(chapters.length())+" 章",684,245,1050);
+  String name=book.optString(1);txt(f,name,684,290,1148,103,Math.max(38,Math.min(76,1120/Math.max(1,name.length()))),TEXT,true);
+  txt(f,sample?"书童 著　　完结　　离线试读":book.optString(2)+"　　公开试读",684,397,1100,48,24,MUTED,false);
+  para(f,intro(book).isEmpty()?"暂无简介":intro(book),684,474,910,3,54);
+  TextView primary=button(f,prefs.contains("cid"+id())?"继续阅读":"开始试读",684,673,true,()->read(i,prefs.getInt("pos"+id(),0)));
+  button(f,has()?"本机书架":"加入本机",927,673,false,()->{if(has())localShelf("");else{store(true);details();}});
+  if(has())tap(txt(f,"从本机移除",1180,673,156,72,24,MUTED,false),()->{store(false);details();});
+  rule(f,684,793,1148,1,EDGE);tap(txt(f,"章节目录",684,805,145,64,24,TEXT,false),()->contents(i));
+  int start=Math.max(0,Math.min(i-1,chapters.length()-3)),cw=sample?156:324;
+  for(int j=0;j<3&&start+j<chapters.length();j++){int pos=start+j;JSONArray ch=chapters.optJSONArray(pos);tap(txt(f,two(pos+1)+"　"+shortChapter(ch.optString(1)),837+j*cw,805,cw-13,64,24,pos==i?RED:MUTED,false),()->read(pos,0));}
+  show(f);primary.requestFocus();logState("folio detail");
+ }
+ void grid(String name,String hint,int count,int cols,int focus,Row rows,Pick pick){
+  boolean cloud=!toc&&section.equals(CLOUD),own=cloud||(!toc&&section.equals(LOCAL)),rank=!toc&&listUrl.startsWith("/rank/");
+  FrameLayout f=sheet(own?1:rank?2:-1,own?"02　/　书架":rank?"03　/　排行":toc?"章节目录":"搜索",hint);
+  String title=toc?"章节目录":own&&!cloud?"本机书架":name;int titleWidth=Math.min(930,Math.max(230,title.length()*77));
+  txt(f,title,88,180,titleWidth+12,113,76,TEXT,true);
+  int tx=titleWidth+120;tick(f,own?two(count)+"  本":rank?genreName+"　 /　 第 "+rankPage+" 页　 /　 "+books.length()+" 本":toc?book.optString(1):count+" 本",tx,242,Math.min(800,1810-tx));
+  if(own){
+   txt(f,shelfNotice.isEmpty()?(cloud?"来自起点账号　/　只读":"按最近阅读排序"):shelfNotice,tx+205,236,640,51,24,MUTED,false);
+   if(cloud)button(f,"本机书架",1380,211,false,()->localShelf(""));
+   button(f,cloud?"刷新":"起点书架",1625,211,false,this::showShelf);
+  }
+  if(rank)tap(txt(f,"榜单与分类　→",1580,227,252,62,24,RED,false),this::chooseRank).setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+  if(count==0){TextView go=button(f,"去书城",88,450,true,this::home);txt(f,cloud?"起点书架暂无作品，可在手机上收藏后刷新。":"本机还没有收藏，打开作品详情即可加入。",88,329,1200,90,30,TEXT,true);show(f);go.requestFocus();return;}
+  GridView g=at(f,new GridView(this),88,329,1744,own?602:639);g.setNumColumns(own?4:2);g.setHorizontalSpacing(dp(own?56:66));g.setSelector(new ColorDrawable(0));g.setVerticalScrollBarEnabled(false);
+  g.setAdapter(new BaseAdapter(){public int getCount(){return count;}public Object getItem(int j){return j;}public long getItemId(int j){return j;}
+   public View getView(int j,View old,ViewGroup parent){FrameLayout cell=new FrameLayout(Main.this);cell.setLayoutParams(new AbsListView.LayoutParams(-1,dp(own?602:toc?106:213)));cell.setForeground(highlight(0,0,0));String[] row=rows.row(j);
+    if(own){jacket(cell,books.optJSONArray(j),0,0,394,458);txt(cell,row[0],14,473,366,58,30,TEXT,true);txt(cell,row[1],14,530,366,55,24,MUTED,false);}
+    else {rule(cell,0,0,839,1,EDGE);
+     if(toc||j>=books.length()){txt(cell,row[0],17,toc?4:70,805,60,30,TEXT,true);if(row.length>1)txt(cell,row[1],17,56,780,42,24,MUTED,false);}
+     else{JSONArray b=books.optJSONArray(j);int num=(rank?(rankPage-1)*rankSize:0)+j+1;txt(cell,two(num),5,64,70,86,num<100?39:27,RED,false).setTypeface(Typeface.MONOSPACE);jacket(cell,b,75,27,120,160);txt(cell,row[0],227,37,606,55,30,TEXT,true);txt(cell,row[1],227,92,606,46,24,MUTED,false);txt(cell,intro(b),227,140,606,46,24,MUTED,false);}
+    }return cell;}
+  });g.setOnItemClickListener((p,v,i,n)->pick.pick(i));show(f);g.requestFocus();g.setSelection(Math.min(count-1,Math.max(0,focus)));logState("folio "+(own?"shelf":rank?"rank":"list"));
+ }
+
+ static final String CLOUD="起点书架", LOCAL="我的书架";
+ String shelfNotice="";
+ void localShelf(String notice){
+  resetView();books=shelf;section=LOCAL;listUrl="";selected=0;shelfNotice=notice;results();
+  logState("shelf local count="+books.length());
+ }
+ void showShelf(){
+  if(loading||website)return;
+  dismissPanel();localShelf("");
+  int ticket=++serial;loading=true;logState("shelf start");
+  busy=label("正在读取起点书架…　返回查看本机书架",20,RED);busy.setGravity(Gravity.CENTER);busy.setBackgroundColor(PAPER);busy.setClickable(true);root.addView(busy,-1,-1);
+  class Sync implements WebExtension.MessageDelegate, GeckoSession.NavigationDelegate, GeckoSession.ProgressDelegate {
+   final JSONArray list=new JSONArray(); final Set<String> ids=new HashSet<>(); int pages,redirects;
+   String landing="init";
+   boolean live(){return serial==ticket&&loading;}
+   void finishShelf(String state){
+    if(!live())return;
+    stop();logState("shelf status="+state+" pages="+pages+" count="+list.length());
+    if(state.equals("verify")||state.equals("login")){
+     accountState=state.equals("login")?"no":"verify";
+     localShelf(state.equals("login")?"请在菜单登录起点":"请在菜单完成官网验证");return;
+    }
+    if(list.length()==0&&!state.equals("empty")){localShelf("起点书架未加载，请重试");return;}
+    accountState="yes";resetView();books=list;section=CLOUD;listUrl="";selected=0;
+    shelfNotice=state.equals("done")||state.equals("empty")?"":"仅加载部分书籍";results();
+   }
+   public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,LoadRequest r){
+    if(!live())return GeckoResult.deny();
+    String stage=LoginRoute.shelf(r.uri)?"bookcase":LoginRoute.classify(r.uri);
+    logState("shelf route="+stage);
+    if(stage.equals("bookcase"))return GeckoResult.allow();
+    if((stage.equals("handoff")||stage.equals("passport"))&&++redirects<=6)return GeckoResult.allow();
+    h.post(()->finishShelf(stage.equals("verification")?"verify":redirects>6?"login":"redirect"));
+    return GeckoResult.deny();
+   }
+   public void onLocationChange(GeckoSession s,String url,List<GeckoSession.PermissionDelegate.ContentPermission> perms,Boolean gesture){
+    if(!live())return;landing=LoginRoute.shelf(url)?"bookcase":LoginRoute.classify(url);logState("shelf landing="+landing);
+   }
+   public void onPageStop(GeckoSession s,boolean ok){if(!live())return;logState("shelf loaded="+ok);
+    if(ok&&landing.equals("passport"))h.postDelayed(()->{if(live()&&landing.equals("passport"))finishShelf("login");},5500);
+   }
+   public GeckoResult<Object> onMessage(String app,Object message,WebExtension.MessageSender sender){
+    if(!live()||!sender.isTopLevel()||!LoginRoute.shelf(sender.url)||!(message instanceof JSONObject))return null;
+    JSONObject obj=(JSONObject)message;String state=obj.optString("state");
+    if(!state.matches("page|done|empty|unknown|login|verify|partial"))return null;
+    logState("shelf stage="+state+" rows="+obj.optInt("rows")+" links="+obj.optInt("links"));
+    if(state.equals("page")||state.equals("done")){
+     int old=list.length();
+     try{
+      JSONArray rows=new JSONArray(obj.getString("books"));
+      for(int i=0;i<rows.length()&&list.length()<5000;i++){
+       JSONArray b=rows.getJSONArray(i);String key=b.getString(0),name=b.getString(1).trim(),author=b.optString(2);
+       if(key.matches("[0-9]{1,15}")&&!name.isEmpty()&&name.length()<=120&&author.length()<=60&&ids.add(key))list.put(new JSONArray().put(key).put(name).put(author));
+      }
+     }catch(JSONException e){h.post(()->finishShelf("invalid"));return null;}
+     if(old==list.length()||list.length()>=5000||++pages>100){h.post(()->finishShelf("partial"));return null;}
+     if(state.equals("page")){
+      busy.setText("已读取 "+list.length()+" 本，正在读取下一页…　返回取消");
+      return GeckoResult.fromValue((Object)"next");
+     }
+    }
+    h.post(()->finishShelf(state));return null;
+   }
+   void ready(WebExtension ext){if(!live())return;try{
+    if(ext.metaData!=null){logState("shelf extension enabled="+ext.metaData.enabled);if(!ext.metaData.enabled){finishShelf("unavailable");return;}}
+    session=new GeckoSession();session.getSettings().setViewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);session.getSettings().setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP);
+    session.setNavigationDelegate(this);session.setProgressDelegate(this);session.getWebExtensionController().setMessageDelegate(ext,this,"shutong");
+    web=new GeckoView(Main.this);root.addView(web,0,new FrameLayout.LayoutParams(-1,-1));web.setFocusable(false);session.open(runtime);web.setSession(session);session.loadUri("https://my.qidian.com/bookcase/");
+   }catch(RuntimeException e){finishShelf("failed");}}
+  }
+  Sync sync=new Sync();h.postDelayed(()->sync.finishShelf("timeout"),45000);
+  try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(sync::ready,e->sync.finishShelf("failed"));}catch(RuntimeException|LinkageError e){sync.finishShelf("failed");}
+ }
+
+ final android.util.LruCache<String,Bitmap> covers=new android.util.LruCache<>(20);
+ final java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+ final Set<String> pending=new HashSet<>();
+ void fetchCover(ImageView im,String key){Bitmap got=covers.get(key);if(got!=null){im.setImageBitmap(got);return;}if(!pending.add(key))return;
+ pool.execute(()->{java.net.HttpURLConnection c=null;Bitmap result=null;try{c=(java.net.HttpURLConnection)new java.net.URL("https://bookcover.yuewen.com/qdbimg/349573/"+key+"/300").openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(5000);c.setReadTimeout(6000);if(c.getResponseCode()==200){try(InputStream in=c.getInputStream()){result=BitmapFactory.decodeStream(in);}}}catch(IOException ex){logState("cover "+ex.getClass().getSimpleName());}finally{if(c!=null)c.disconnect();}final Bitmap bm=result;h.post(()->{pending.remove(key);if(bm==null||isDestroyed())return;covers.put(key,bm);logState("cover ok");applyCover(root,key,bm);});});}
+ void applyCover(View v,String k,Bitmap image){if(v instanceof ImageView&&k.equals(v.getTag()))((ImageView)v).setImageBitmap(image);if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)applyCover(g.getChildAt(i),k,image);}}
+ FrameLayout panel; View previous; EditText field;
+ void dismissPanel(){
+  if(panel==null)return;
+  if(field!=null){((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0);field=null;}
+  root.removeView(panel);panel=null;current.setVisibility(View.VISIBLE);if(previous!=null)previous.requestFocus();previous=null;
+ }
+ FrameLayout panel(int tab,String code){
+  dismissPanel();previous=current.findFocus();current.setVisibility(View.INVISIBLE);
+  panel=sheet(tab,code,"方向键　选择　　 OK　确认　　 返回　关闭");root.addView(panel,-1,-1);bar();return panel;
+ }
+ void extras(){desk(0,false);}
+ void desk(int item,boolean enter){
+  String[] actions={"搜索作品","起点账号","榜单与分类","我的书架","离线试读","返回"};
+  FrameLayout f=panel(-1,"菜单　/　"+actions[item]);
+  txt(f,"快捷菜单",88,200,500,110,76,TEXT,true);rule(f,639,210,1,700,EDGE);
+  FrameLayout[] rows=new FrameLayout[6];
+  for(int i=0;i<rows.length;i++){
+   int j=i;FrameLayout row=rows[i]=at(f,new FrameLayout(this),88,347+90*i,479,90);
+   rule(row,0,89,479,1,0xffd6d0c4);if(j==item){rule(row,0,0,479,90,0xfff3e3dc);rule(row,0,0,6,90,RED);}
+   txt(row,two(i+1),24,0,64,90,24,MUTED,false).setTypeface(Typeface.MONOSPACE);txt(row,actions[i],90,0,360,90,30,j==item?RED:TEXT,false);
+   tap(row,()->{if(j==0)desk(0,true);else if(j==1)checkAccount();else if(j==2)chooseRank();else if(j==3)showShelf();else if(j==4){dismissPanel();open(demo());}else dismissPanel();});row.setForeground(highlight(0,0,0));row.setContentDescription(actions[i]);
+   row.setOnFocusChangeListener((v,focus)->{if(focus&&j!=item&&panel==f)h.post(()->{if(panel==f&&v.hasFocus())desk(j,false);});});
+  }
+  art(f,1212,600,620,310);View first;
+  if(item==0){
+   tick(f,"起点中文网　 /　 作品检索",732,245,800);txt(f,actions[0],732,300,1000,108,76,TEXT,true);
+   txt(f,"输入书名、作者名或数字书号。",732,425,1000,58,30,MUTED,false);
+   EditText q=field=at(f,new EditText(this),732,520,800,96);first=q;q.setSingleLine();q.setHint("书名、作者或书号");q.setText(query);q.setSelection(query.length());q.setTextSize(0,dp(39));q.setTextColor(TEXT);q.setHintTextColor(MUTED);q.setPadding(dp(20),0,dp(20),0);q.setBackground(highlight(0,0,0));rule(f,732,614,800,2,TEXT);
+   Runnable run=()->{String s=q.getText().toString().trim();if(s.isEmpty()){toast("请输入书名、作者或书号");q.requestFocus();return;}query=s;dismissPanel();if(query.matches("[0-9]{4,15}"))open(new JSONArray().put(query).put(query));else fetchList("搜索 · "+query,"/so/"+Uri.encode(query)+".html");};
+   q.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);q.setOnEditorActionListener((v,a,e)->{if(e==null||e.getAction()==KeyEvent.ACTION_DOWN)run.run();return true;});button(f,"搜索",1562,530,true,run);
+   if(enter)q.post(()->{if(panel==f)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(q,0);});
+  }else if(item==1){
+   tick(f,"起点中文网　 /　 账号状态",732,245,850);
+   boolean yes=accountState.equals("yes");String status=yes?"已登录":accountState.equals("no")?"未登录":accountState.equals("unknown")?"暂时无法确认":accountState.equals("verify")?"需要官网验证":"检查登录状态";
+   txt(f,status,732,300,1080,110,76,TEXT,true);
+   boolean verify=accountState.equals("verify");
+   txt(f,yes?"起点官网已确认本机登录。":verify?"如已扫码，请选择「官网验证」完成检查。":"请用起点读书 App 扫码，随后在手机上确认。",732,425,1090,50,30,MUTED,false);
+   txt(f,yes?"可重新检查状态，或进入官网管理账号。":"若未自动返回，请按返回键检查登录状态。",732,476,1090,50,30,MUTED,false);
+   first=button(f,yes?"起点官网":"扫码登录",732,571,true,this::login);button(f,"重新检查",980,571,false,this::checkAccount);
+   if(verify)button(f,"官网验证",1228,571,false,this::verifyHome);
+   if(yes)button(f,"起点书架",1228,571,false,this::showShelf);
+   txt(f,"起点书架只读，阅读进度保存在本机。",732,681,478,58,24,MUTED,false);
+  }else{
+   tick(f,"书童　 /　 快捷菜单",732,245,800);txt(f,actions[item],732,300,1000,108,76,TEXT,true);
+   txt(f,new String[]{"","","按题材查看月票榜、畅销榜等作品榜单。","查看起点账号书架，或切换到本机书架。","阅读书童原创样章《山海邮局》。","关闭菜单，返回刚才的页面。"}[item],732,425,1090,58,30,MUTED,false);
+   first=button(f,item==5?"返回":"打开",732,540,true,()->rows[item].performClick());
+  }
+  View target=first;rows[item].setOnKeyListener((v,k,e)->{if(k!=KEYCODE_DPAD_RIGHT)return false;if(e.getAction()==0)target.requestFocus();return true;});
+  if(enter)first.requestFocus();else rows[item].requestFocus();logState("desk item="+item);
+ }
+ boolean authPage;
+ String accountState="";
+ void login(){account(true,accountState.equals("yes"));}
+ void verifyHome(){account(true,true);}
+ void checkAccount(){account(false,false);}
+ void account(boolean interactive,boolean site){
+  if(loading||website)return;
+  if(section.equals(CLOUD)){localShelf("");desk(1,true);}
+  boolean manage=site&&accountState.equals("yes");
+  final int ticket=++serial;loading=true;
+  busy=label("正在连接起点官网…　返回可取消",20,RED);busy.setGravity(Gravity.CENTER);busy.setBackgroundColor(PAPER);root.addView(busy,-1,-1);
+  class Auth implements WebExtension.MessageDelegate,GeckoSession.NavigationDelegate,GeckoSession.ProgressDelegate {
+   boolean live(){return serial==ticket&&(loading||authPage);}
+   void finishAuth(String state){if(!live())return;stop();accountState=state;logState("account status="+state);desk(1,true);}
+   public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,LoadRequest r){
+    if(!live())return GeckoResult.deny();
+    String stage=LoginRoute.classify(r.uri);logState("account route="+stage);
+    if(!stage.equals("blocked"))return GeckoResult.allow();
+    h.post(()->{if(live()&&interactive)toast("书童已阻止未识别的跳转，请按返回键检查登录状态");});return GeckoResult.deny();
+   }
+    public void onPageStop(GeckoSession s,boolean ok){if(live())logState(ok?"account loaded":"account navigation interrupted");}
+   public GeckoResult<Object> onMessage(String app,Object message,WebExtension.MessageSender sender){
+    if(!live()||manage||!sender.isTopLevel()||sender.url==null||!sender.url.startsWith(BASE+"/")||!"/".equals(Uri.parse(sender.url).getPath())||!(message instanceof JSONObject))return null;
+    String state=((JSONObject)message).optString("account");
+    if(!state.matches("yes|no|unknown|verify"))return null;
+    h.post(()->{
+     if(!live())return;
+     // Keep the real page on screen while the user completes any site challenge.
+     if(interactive&&!state.equals("yes")){
+      logState("account pending="+state);
+      toast(state.equals("verify")?"请在官网完成验证，再按返回键检查":"暂未确认登录，请在官网确认后按返回键检查");return;
+     }
+     finishAuth(state);
+    });return null;
+   }
+    void ready(WebExtension ext){if(!live())return;try{
+     if(ext.metaData!=null)logState("account extension enabled="+ext.metaData.enabled);
+    session=new GeckoSession();session.getSettings().setViewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);session.getSettings().setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP);
+    session.setNavigationDelegate(this);session.setProgressDelegate(this);session.getWebExtensionController().setMessageDelegate(ext,this,"shutong");
+    web=new GeckoView(Main.this);root.addView(web,0,new FrameLayout.LayoutParams(-1,-1));session.open(runtime);web.setSession(session);
+    if(interactive){hideBusy();loading=false;website=authPage=true;panel.setVisibility(View.INVISIBLE);web.requestFocus();}
+    session.loadUri(interactive&&!site?"https://passport.qidian.com/login.html?returnUrl=https%3A%2F%2Fwww.qidian.com%2F":BASE+"/");
+   }catch(RuntimeException e){finishAuth("unknown");}}
+  }
+  Auth auth=new Auth();h.postDelayed(()->{if(loading)auth.finishAuth("unknown");},26000);
+  try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(auth::ready,e->auth.finishAuth("unknown"));}catch(RuntimeException|LinkageError e){auth.finishAuth("unknown");}
+ }
+
+ void fetchList(String name,String path){load(path,"list","",val->{resetView();books=(JSONArray)val;section=name;listUrl=path;selected=0;results();});}
+ final LinkedHashMap<String,String> rankNames=new LinkedHashMap<>();
+ {rankNames.put("yuepiao","月票榜");rankNames.put("hotsales","畅销榜");rankNames.put("recom","推荐榜");}
+ int rankSize;
+ String ranking="",genre="",genreName="全部";
+ final Map<String,LinkedHashMap<String,String>> genreLists=new HashMap<>();
+ void updateGenres(String path,String json){
+  String key=path.split("/")[2];LinkedHashMap<String,String> options=new LinkedHashMap<>();options.put("","全部");
+  try{JSONArray data=new JSONArray(json);for(int i=0;i<data.length();i++){
+   JSONArray a=data.getJSONArray(i);String code=a.getString(0),label=a.getString(1);
+   if(code.matches("(?:catid|chanid|chnid|chan|chn|cate)[0-9]{1,7}")&&label.matches("[一-龥]{2,8}")&&!options.containsValue(label))options.put(code,label);
+  }}catch(JSONException ignored){return;}
+  if(path.matches("/rank/[a-z0-9_-]+/page1/")||!genreLists.containsKey(key))genreLists.put(key,options);
+  logState("genres "+key+" "+options);
+ }
+ void updateRanks(String json){
+  try{
+   JSONArray links=new JSONArray(json);
+   for(int i=0;i<links.length();i++){
+    JSONArray pair=links.optJSONArray(i);if(pair==null)continue;
+    String key=pair.optString(0),name=pair.optString(1);
+    if(key.matches("[a-z][a-z0-9_-]{1,30}")&&name.matches("[一-龥a-zA-Z0-9·]{1,14}榜")&&!rankNames.containsKey(key)&&!rankNames.containsValue(name))rankNames.put(key,name);
+   }
+   logState("rank options="+rankNames.keySet());
+  }catch(JSONException ignored){logState("rank options invalid");}
+ }
+  boolean onRanks(){return panel==null&&!loading&&!website&&!detail&&!toc&&reader==null&&!section.isEmpty()&&listUrl.startsWith("/rank/");}
+ void chooseRank(){
+  filter(ranking.isEmpty()?"yuepiao":ranking,false);
+ }
+ void filter(String key,boolean right){
+  if(!genreLists.containsKey(key)){load("/rank/"+key+"/page1/","list","",v->filter(key,right));return;}
+  FrameLayout f=panel(2,"排行　/　筛选");txt(f,"榜单与分类",88,180,900,112,76,TEXT,true);
+  String chosen=key.equals(ranking)?genreName:"全部";
+  TextView title=txt(f,rankNames.get(key)+"　/　"+chosen,930,190,902,98,39,RED,true);title.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+  tick(f,"01",88,351,105);txt(f,"榜单",197,334,600,81,39,TEXT,true);rule(f,88,423,840,2,TEXT);
+  tick(f,"02",1000,351,105);txt(f,"作品分类",1109,334,650,81,39,TEXT,true);rule(f,1000,423,832,2,TEXT);
+  LinkedHashMap<String,String> genres=genreLists.get(key);
+  View selectedRank=null,selectedGenre=null;
+  for(int side=0;side<2;side++){
+   boolean isRank=side==0;int cols=isRank?3:4,w=isRank?274:202,i=0;
+   Map<String,String> map=isRank?rankNames:genres;
+   int step=map.size()>4*cols?Math.max(55,392/((map.size()+cols-1)/cols)):98;
+   for(Map.Entry<String,String> entry:map.entrySet()){
+    String code=entry.getKey(),name=entry.getValue();boolean active=isRank?code.equals(key):name.equals(chosen);
+    int x=(isRank?88:1000)+i%cols*(w+8),y=445+i/cols*step;i++;
+    rule(f,x,y+step-9,w,1,0xffd6d0c4);
+    TextView t=tap(txt(f,name,x,y,w,step-8,30,active&&isRank?PAPER:active?RED:TEXT,false),()->{if(isRank)filter(code,true);else requestRank(key,code,1);});t.setGravity(Gravity.CENTER);
+    if(active&&isRank){selectedRank=t;t.setBackground(highlight(RED,0,0));}
+    if(!isRank){if(active){selectedGenre=t;t.setBackground(highlight(0xfff3e3dc,RED,2));}t.setOnFocusChangeListener((v,has)->{if(has)title.setText(rankNames.get(key)+"　/　"+name);});}
+   }
+  }
+  rule(f,88,881,1744,1,EDGE);txt(f,genres.size()>1?"选好榜单后，按 OK 选择分类。选择「全部」可查看该榜总榜。":"本榜暂未识别到独立分类，可选择「全部」查看总榜。",88,894,1700,58,24,MUTED,false);
+  (right&&selectedGenre!=null?selectedGenre:selectedRank).requestFocus();logState("filter "+key+" genres="+genres.size());
+ }
+ void loadRank(String key,int page){
+  requestRank(key,onRanks()&&key.equals(ranking)?genre:"",page);
+ }
+ void requestRank(String key,String code,int page){
+  if(!rankNames.containsKey(key))return;
+  if(!code.isEmpty()&&(!genreLists.containsKey(key)||!genreLists.get(key).containsKey(code)))return;
+  String label=code.isEmpty()?"全部":genreLists.get(key).get(code);
+  if(page<1){toast("已经是第一页");return;}
+  if(page>1&&(!key.equals(ranking)||Math.abs(page-rankPage)>1))return;
+  if(page>rankPage&&books!=null&&books.length()<rankSize){toast("已经是最后一页");return;}
+  String path="/rank/"+key+"/"+(code.isEmpty()?"":code+"/")+"page"+page+"/";
+  logState("rank request="+path);
+  load(path,"list","",value->{
+   JSONArray next=(JSONArray)value;
+   if(page!=rankPage&&onRanks()&&key.equals(ranking)&&code.equals(genre)&&next.optJSONArray(0).optString(0).equals(books.optJSONArray(0).optString(0))){toast("没有更多作品");return;}
+   if(page==1)rankSize=next.length();
+   if(page==1&&key.equals("yuepiao")&&code.isEmpty())prefs.edit().putString("monthly",next.toString()).apply();
+   resetView();genre=code;genreName=label;
+   rankPage=page;ranking=key;books=next;section=rankNames.get(key);listUrl=path;selected=0;
+   logState("rank ready="+key+" page="+page+" count="+books.length()+" first="+books.optJSONArray(0).optString(0));results();
+  });
+ }
+ void results(){
+  boolean rank=listUrl.startsWith("/rank/");int n=books.length();
+  String[] actions={"上一页","下一页","榜单与分类","刷新本页"};
+  grid(section,rank?"方向键　选择　　 OK　打开　　 菜单　切榜　　 翻页键　换页":"方向键　选择　　 OK　打开　　 返回　上一级",n+(rank?4:0),2,selected,i->{
+   if(i>=n)return new String[]{actions[i-n]};
+   JSONArray b=books.optJSONArray(i);return new String[]{b.optString(1),section.equals(LOCAL)?note(b):b.optString(2)};
+  },i->{
+   if(i<n){selected=i;open(books.optJSONArray(i));return;}
+   switch(i-n){case 0:loadRank(ranking,rankPage-1);break;case 1:loadRank(ranking,rankPage+1);break;case 2:chooseRank();break;case 3:loadRank(ranking,rankPage);}
+  });
+ }
+
+ void open(JSONArray b){open(b,false);}
+ void opened(boolean resume){details();if(resume)read(saved(),prefs.getInt("pos"+id(),0));}
+  void open(JSONArray b,boolean resume){book=b;if(id().equals("demo")){chapters=new JSONArray();for(int i=1;i<=3;i++)chapters.put(new JSONArray().put("d"+i).put("第 "+i+" 章 · "+new String[]{"潮声","灯塔","归信"}[i-1]).put(false));opened(resume);return;}
+  load("/book/"+id()+"/","toc",id(),v->{JSONArray x=(JSONArray)v;book=new JSONArray().put(id()).put(x.optString(0,b.optString(1))).put(x.optString(1).isEmpty()?b.optString(2):x.optString(1)).put(b.optString(3).trim().isEmpty()?x.optString(3):b.optString(3));chapters=x.optJSONArray(2);opened(resume);});}
+ int saved(){String last=prefs.getString("cid"+id(),"");for(int i=0;i<chapters.length();i++)if(chapters.optJSONArray(i).optString(0).equals(last))return i;return 0;}
+ boolean has(){for(int i=0;i<shelf.length();i++)if(id().equals(shelf.optJSONArray(i).optString(0)))return true;return false;}
+ void store(boolean add){JSONArray s=new JSONArray();if(add)s.put(book);for(int i=0;i<shelf.length();i++)if(!id().equals(shelf.optJSONArray(i).optString(0)))s.put(shelf.optJSONArray(i));shelf=s;prefs.edit().putString("shelf",s.toString()).apply();}
+ boolean detail,toc;
+ void contents(int index){toc=true;grid("目录   ·   "+book.optString(1),"方向键选择     OK 阅读     返回关闭目录",chapters.length(),2,index,i->{JSONArray c=chapters.optJSONArray(i);return new String[]{c.optString(1),c.optBoolean(2)?"锁定 · 请在官方客户端阅读":"试读   /   "+(i+1)};},i->read(i,0));}
+ void read(int i,int offset){if(i<0||i>=chapters.length()){toast("已到目录边界");return;}JSONArray c=chapters.optJSONArray(i);if(c.optBoolean(2)){toast("本章已锁定，请到起点官方客户端阅读");return;}
+  if(id().equals("demo")){display(i,offset,sample(i));return;}
+  load("/chapter/"+id()+"/"+c.optString(0)+"/","read",id(),v->display(i,offset,(String)v));}
+ void display(int i,int pos,String body){toc=false;chapter=i;store(true);reader=new Reader(body,pos);show(reader);}
+ void menu(){String[] items={"章节目录","字号 +","字号 −",reader.cols==1?"双栏阅读":"单栏阅读","切换纸色","返回书架"};new AlertDialog.Builder(this).setItems(items,(d,i)->{if(i==0){contents(chapter);return;}if(i==5){showShelf();return;}if(i==4){reader.light=!reader.light;reader.invalidate();}else{int pos=reader.position();if(i==3)reader.cols=3-reader.cols;else reader.size=Math.max(20,Math.min(52,reader.size+(i==1?2:-2)));reader.layoutText(pos);}prefs.edit().putInt("cols",reader.cols).putInt("size",reader.size).putBoolean("light",reader.light).apply();}).show();}
+ public void onBackPressed(){if(authPage){stop();checkAccount();return;}if(panel!=null&&!loading&&!website){dismissPanel();return;}if(loading||website){stop();return;}if(toc){toc=false;if(reader!=null)show(reader);else details();return;}if(reader!=null){details();return;}if(detail){detail=false;if(section.equals("我的书架")){books=shelf;if(shelf.length()==0){home();return;}}if(section.length()>0)results();else home();return;}if(section.length()>0)home();else finish();}
+ public boolean dispatchKeyEvent(KeyEvent e){int k=e.getKeyCode();
+  if(panel!=null&&!loading&&!website&&k==KEYCODE_MENU){if(e.getAction()==0&&e.getRepeatCount()==0)dismissPanel();return true;}
+  if(k==KEYCODE_MENU&&!loading&&!website&&!toc&&reader==null&&!onRanks()){
+   if(e.getAction()==0&&e.getRepeatCount()==0)extras();return true;
+  }
+  if(onRanks()&&(k==KEYCODE_MENU||k==KEYCODE_PAGE_UP||k==KEYCODE_PAGE_DOWN)){
+   if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){if(k==KEYCODE_MENU)chooseRank();else loadRank(ranking,rankPage+(k==KEYCODE_PAGE_UP?-1:1));}return true;
+  }
+  if(reader!=null&&!toc&&!website&&!loading&&(k==23||k==66||k==82)){if(e.getAction()==0&&e.getRepeatCount()==0)menu();return true;}if(loading&&(k>=19&&k<=23||k==66||k==82||k==92||k==93))return true;return super.dispatchKeyEvent(e);}
+ public boolean onKeyDown(int k,KeyEvent e){if(loading&&k!=KEYCODE_BACK)return true;
+  if(!website&&reader!=null&&!toc&&k!=KEYCODE_BACK){if(e.getRepeatCount()>0)return true;switch(k){case KEYCODE_DPAD_LEFT:case KEYCODE_PAGE_UP:reader.turn(-1);break;case KEYCODE_DPAD_RIGHT:case KEYCODE_PAGE_DOWN:reader.turn(1);break;case KEYCODE_DPAD_UP:read(chapter-1,0);break;case KEYCODE_DPAD_DOWN:read(chapter+1,0);break;case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:case KEYCODE_MENU:menu();break;default:return super.onKeyDown(k,e);}return true;}return super.onKeyDown(k,e);}
+ interface Done{void accept(Object val);}
+ static GeckoRuntime runtime;
+ GeckoSession session;
+ void closePage(){if(web!=null){root.removeView(web);web.releaseSession();web=null;}if(session!=null&&session.isOpen())session.close();session=null;}
+  void stop(){hideBusy();serial++;loading=website=authPage=false;closePage();if(panel!=null){panel.setVisibility(View.VISIBLE);if(!panel.hasFocus())panel.requestFocus();}else if(current!=null){current.setVisibility(View.VISIBLE);current.requestFocus();}}
+ void logState(String msg){android.util.Log.i("ShuTongA",msg);}
+ void load(String path,String kind,String bid,Done done){
+  if(loading||website)return;
+   dismissPanel();int ticket=++serial;loading=true;String url=BASE+path;logState(kind+" start");
+  busy=label("正在读取起点公开页…  返回可取消",20,RED);busy.setGravity(Gravity.CENTER);busy.setBackgroundColor(PAPER);busy.setClickable(true);root.addView(busy,-1,-1);
+  class Page implements WebExtension.MessageDelegate, GeckoSession.NavigationDelegate, GeckoSession.ProgressDelegate {
+   boolean live(){return serial==ticket&&loading;}
+   void fail(String why){if(!live())return;logState(kind+" "+why);stop();toast("独立内核加载失败："+why);}
+   void reveal(String why){if(!live())return;logState(kind+" "+why);hideBusy();loading=false;website=true;current.setVisibility(View.INVISIBLE);web.setFocusable(true);web.requestFocus();toast((why.equals("verify")?"站点要求验证":why.equals("blocked")?"站点拒绝访问":why.equals("locked")?"请在官方客户端阅读":"未读取到内容")+"，已停止读取，返回可退出");}
+   public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,LoadRequest r){return r.uri.startsWith(BASE+"/")?GeckoResult.allow():GeckoResult.deny();}
+   public void onPageStop(GeckoSession s,boolean ok){if(live())logState(kind+" loaded="+ok);}
+   public GeckoResult<Object> onMessage(String app,Object message,WebExtension.MessageSender sender){
+    if(!live()||!sender.isTopLevel()||sender.url==null||!sender.url.startsWith(BASE+"/")||!(message instanceof JSONObject))return null;
+    JSONObject obj=(JSONObject)message;String state=obj.optString("state");final Object data;
+    try{data=new JSONTokener(obj.getString("payload")).nextValue();}catch(JSONException e){h.post(()->reveal("invalid"));return null;}
+    final boolean match=path.equals(obj.optString("path"))&&path.equals(Uri.parse(sender.url).getEncodedPath());
+    h.post(()->{if(!live())return;
+     if(!state.equals("parsed")){reveal(state);return;}
+     if(!match){reveal("redirect");return;}
+     JSONArray arr=data instanceof JSONArray?(JSONArray)data:null;
+     boolean valid=kind.equals("read")?data instanceof String&&!((String)data).trim().isEmpty():arr!=null&&arr.length()>0&&(kind.equals("toc")?arr.optJSONArray(2)!=null&&arr.optJSONArray(2).length()>0:arr.optJSONArray(0)!=null);
+     if(!valid){reveal("invalid");return;}
+      if(path.startsWith("/rank/")){updateRanks(obj.optString("ranks","[]"));updateGenres(path,obj.optString("genres","[]"));}
+      logState(kind+" parsed");stop();done.accept(data);
+    });return null;
+   }
+   void ready(WebExtension ext){if(!live())return;try{
+    session=new GeckoSession();session.getSettings().setViewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);session.getSettings().setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP);
+    session.setNavigationDelegate(this);session.setProgressDelegate(this);session.getWebExtensionController().setMessageDelegate(ext,this,"shutong");
+    web=new GeckoView(Main.this);root.addView(web,0,new FrameLayout.LayoutParams(-1,-1));web.setFocusable(false);session.open(runtime);web.setSession(session);session.loadUri(url);
+    h.postDelayed(()->reveal("timeout"),30000);
+   }catch(RuntimeException e){fail(e.getClass().getSimpleName());}}
+  }
+  Page page=new Page();h.postDelayed(()->{if(session==null)page.fail("初始化超时");},20000);
+  try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(page::ready,e->page.fail(e.getClass().getSimpleName()));}catch(RuntimeException|LinkageError e){page.fail(e.getClass().getSimpleName());}
+ }
+ public void onDestroy(){pool.shutdownNow();serial++;h.removeCallbacksAndMessages(null);closePage();super.onDestroy();}
+ String sample(int chapterIndex){
+  if(chapterIndex==0)return "风从山口吹来，邮差把小船系在老榕树旁。今天只有一封信，信封上没有地址，只有一道蓝色的潮线。\n她找遍岛上的门牌，又把信封翻过来。那条细细的线在她掌心里慢慢移动。\n远处的灯塔亮了一下，潮线正指着那里。";
+  if(chapterIndex==2)return "清早，海水退去，台阶上留下一枚贝壳。邮差把回信放进旧邮筒，听见远方传来一声汽笛。\n她把贝壳放在窗前。从那天起，每逢涨潮，信箱里便会响起细细的沙声。\n偶尔，也有一封写着明天日期的来信。";
+  return "灯塔每隔七秒亮一次。她在第七次闪光时打开木门，发现门后是一条没有在地图上画出的街道。\n她退回门外，扭头看了一眼来时的路。小船还系在榕树下，白色的邮袋搁在船头。潮水正在涨。\n再有半个钟头，回去的石阶就要淹没了。她把信往怀里一揣，跨过了门槛。\n街上很静。每家门口都立着一只漆成深绿色的信箱，黄铜名牌上没有姓名，只有日期。\n她挨个儿读过去。最靠近灯塔的那一只写着昨天，下一只写着今天。第三只的箱口衔着半枚贝壳，像一张刚要说话的嘴。\n她认出了贝壳上的缺口。小时候，父亲教她用这样的贝壳吹哨。只要一声，渡船就会从对岸回来。\n远处忽然响起了一声汽笛。\n她从信箱上取下贝壳，试着吹了一声。隔着街口的薄雾，一条小船慢慢靠岸，船上只放着一只邮袋。\n邮袋里是一封封回信。她翻到最底下，看见父亲熟悉的笔迹，一笔一画，写着她小时候的名字。\n灯塔又亮了。这一次，门那边已经能看见老榕树。她把邮袋搭上肩，赶在潮水没过最后一级石阶之前，跨回了自己的小岛。";
+ }
+ class Reader extends View{
+  final String body,title;
+  int size=prefs.getInt("size",23),cols=prefs.getInt("cols",2),p,initial,w,step;
+  boolean light=prefs.getBoolean("light",true);
+  final TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);
+  StaticLayout layout;final ArrayList<Integer> starts=new ArrayList<>();
+  Reader(String text,int pos){super(Main.this);body=text;initial=pos;
+   title=id().equals("demo")?new String[]{"第一章　潮声","第二章　灯塔","第三章　归信"}[chapter]:chapters.optJSONArray(chapter).optString(1);
+   setFocusable(true);setKeepScreenOn(true);setOnClickListener(v->menu());paint.setTypeface(song);
+  }
+  protected void onSizeChanged(int x,int y,int ox,int oy){layoutText(layout==null?initial:position());}
+  int gap(int line){return line>0&&body.charAt(layout.getLineStart(line)-1)=='\n'?dp(26):0;}
+  void layoutText(int pos){
+   w=(getWidth()-dp(248)-(cols-1)*dp(104))/cols;int height=getHeight()-dp(345);if(w<=0||height<=0)return;
+   paint.setTextSize(size==23?dp(34):px(size));step=Math.round(paint.getTextSize()*1.9f);
+   layout=new StaticLayout(body,paint,w,Layout.Alignment.ALIGN_NORMAL,1,0,false);
+   starts.clear();int top=dp(114);starts.add(0);
+   int split=id().equals("demo")&&chapter==1&&cols==2&&size==23?body.indexOf("街上很静"): -1;
+   int next=split>=0?body.indexOf("她从信箱上"):-1;
+   for(int i=0;i<layout.getLineCount();i++){
+    int offset=layout.getLineStart(i);if(offset>=body.length())break;
+    if(i>0&&(offset==split||offset==next||top+gap(i)+step>height)){starts.add(i);top=0;}else top+=gap(i);
+    top+=step;
+   }
+   int line=layout.getLineForOffset(pos<0?body.length():Math.min(body.length(),pos));
+   int j=Collections.binarySearch(starts,line);p=(j<0?-j-2:j)/cols*cols;save();invalidate();
+  }
+  int position(){return starts.isEmpty()?0:layout.getLineStart(starts.get(p));}
+  String numbering(){return two(p/cols+1)+"　/　"+two((starts.size()+cols-1)/cols);}
+  void save(){logState("folio reader chapter="+chapter+" page="+numbering());prefs.edit().putString("cid"+id(),chapters.optJSONArray(chapter).optString(0)).putInt("pos"+id(),position()).putString("note"+id(),chapters.optJSONArray(chapter).optString(1)+"   ·   "+numbering()).apply();}
+  void turn(int dir){if(starts.isEmpty())return;int n=p+dir*cols;if(n<0||n>=starts.size()){read(chapter+dir,dir<0?-1:0);return;}p=n;save();invalidate();}
+  void drawLabel(Canvas c,TextPaint t,String text,int x,int y,int max){c.drawText(TextUtils.ellipsize(text,t,dp(max),TextUtils.TruncateAt.END).toString(),dp(x),dp(y),t);}
+  protected void onDraw(Canvas c){
+   int fg=light?TEXT:0xfff3efe6,accent=light?RED:0xffe78270;c.drawColor(light?PAPER:0xff141311);if(starts.isEmpty())return;
+   TextPaint m=new TextPaint(Paint.ANTI_ALIAS_FLAG);m.setColor(fg);m.setTextSize(dp(24));
+   drawLabel(c,m,"←　"+book.optString(1),124,110,510);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,"我的书架",1796,110,200);
+   c.drawRect(dp(124),dp(149),dp(1796),dp(151),m);c.drawRect(dp(124),dp(153),dp(1796),dp(155),m);c.drawRect(dp(88),dp(988),dp(1832),dp(990),m);
+   m.setTextAlign(Paint.Align.LEFT);m.setColor(light?MUTED:0xffb0a99c);drawLabel(c,m,"左右键　翻页　　　 上下键　换章　　　 OK　阅读设置",88,1035,1340);
+   m.setColor(accent);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,numbering(),1832,1035,410);
+   m.setTextAlign(Paint.Align.CENTER);m.setTypeface(song);drawLabel(c,m,"━━　"+(id().equals("demo")?"第 "+two(chapter+1)+" 章　/　"+shortChapter(chapters.optJSONArray(chapter).optString(1)):title),960,110,628);
+   m.setColor(fg);m.setTextAlign(Paint.Align.LEFT);m.setTextSize(dp(54));
+   if(p==0)drawLabel(c,m,title,124,272,Math.round(w*1.5f/unit));
+   paint.setColor(fg);Paint.FontMetrics fm=paint.getFontMetrics();
+   for(int j=0;j<cols&&p+j<starts.size();j++){
+    int first=starts.get(p+j),end=p+j+1<starts.size()?starts.get(p+j+1):layout.getLineCount();int x=dp(124)+j*(w+dp(104)),y=dp(first==0?327:213);
+    for(int l=first;l<end;l++){
+     if(l!=first)y+=gap(l);int a=layout.getLineStart(l),b=layout.getLineEnd(l);if(b>a&&body.charAt(b-1)=='\n')b--;
+     c.drawText(body,a,b,x,y+(step-fm.ascent-fm.descent)/2,paint);y+=step;
+    }
+   }
+   if(cols==2){m.setAlpha(50);c.drawLine(getWidth()/2,dp(213),getWidth()/2,dp(840),m);}
+  }
+ }
+
+}

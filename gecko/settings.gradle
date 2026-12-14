@@ -1,0 +1,3 @@
+pluginManagement { repositories { maven {url uri('../out/m2')}; google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { maven {url uri('../out/m2');metadataSources {mavenPom();ignoreGradleMetadataRedirection()} };maven {url 'https://maven.mozilla.org/maven2/'; content {includeGroup 'org.mozilla.geckoview'}};google {content {includeGroupByRegex 'com.android.*';includeGroupByRegex 'androidx.*';includeGroupByRegex 'com.google.android.*'} };mavenCentral() } }
+rootProject.name='ShutongProbe'

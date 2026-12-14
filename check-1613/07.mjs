@@ -1,0 +1,1 @@
+const p=(await taskSpace(7)).page('p1');console.log(await p.evaluate(()=>Array.from(document.querySelectorAll('.print .content p')).slice(0,3).map(e=>[e.innerText.length,Array.from(e.childNodes).map(c=>[c.nodeName,c.className,c.textContent.length])])));
