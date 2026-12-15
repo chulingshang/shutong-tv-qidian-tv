@@ -31,7 +31,7 @@ public class Main extends Activity {
  TextView label(String t,int size,int color){TextView v=new TextView(this);v.setText(t);v.setTextColor(color);v.setTextSize(0,px(size));v.setGravity(Gravity.CENTER_VERTICAL);v.setIncludeFontPadding(false);return v;}
  GradientDrawable tile(int c){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(px(13));return d;}
  LinearLayout stack(int dir){LinearLayout l=new LinearLayout(this);l.setOrientation(dir);return l;}
- void show(View v){dismissPanel();logState("show "+v.getClass().getSimpleName());if(current!=null)root.removeView(current);current=v;root.addView(v,-1,-1);v.requestFocus();bar();}
+ void show(View v){if(current instanceof Reader&&v!=current)stopNarration();dismissPanel();logState("show "+v.getClass().getSimpleName());if(current!=null)root.removeView(current);current=v;root.addView(v,-1,-1);v.requestFocus();bar();}
  TextView busy;
  void hideBusy(){if(busy!=null){root.removeView(busy);busy=null;}}
  void toast(String t){Toast.makeText(this,t,Toast.LENGTH_SHORT).show();}
@@ -420,13 +420,199 @@ public class Main extends Activity {
  void store(boolean add){JSONArray s=new JSONArray();if(add)s.put(book);for(int i=0;i<shelf.length();i++)if(!id().equals(shelf.optJSONArray(i).optString(0)))s.put(shelf.optJSONArray(i));shelf=s;prefs.edit().putString("shelf",s.toString()).apply();}
  boolean detail,toc;
  void contents(int index){toc=true;grid("目录   ·   "+book.optString(1),"方向键选择     OK 阅读     返回关闭目录",chapters.length(),2,index,i->{JSONArray c=chapters.optJSONArray(i);return new String[]{c.optString(1),c.optBoolean(2)?"锁定 · 请在官方客户端阅读":"试读   /   "+(i+1)};},i->read(i,0));}
- void read(int i,int offset){if(i<0||i>=chapters.length()){toast("已到目录边界");return;}JSONArray c=chapters.optJSONArray(i);if(c.optBoolean(2)){toast("本章已锁定，请到起点官方客户端阅读");return;}
+ void read(int i,int offset){stopNarration();if(i<0||i>=chapters.length()){toast("已到目录边界");return;}JSONArray c=chapters.optJSONArray(i);if(c.optBoolean(2)){toast("本章已锁定，请到起点官方客户端阅读");return;}
   if(id().equals("demo")){display(i,offset,sample(i));return;}
   load("/chapter/"+id()+"/"+c.optString(0)+"/","read",id(),v->display(i,offset,(String)v));}
  void display(int i,int pos,String body){toc=false;chapter=i;store(true);reader=new Reader(body,pos);show(reader);}
- void menu(){String[] items={"章节目录","字号 +","字号 −",reader.cols==1?"双栏阅读":"单栏阅读","切换纸色","返回书架"};new AlertDialog.Builder(this).setItems(items,(d,i)->{if(i==0){contents(chapter);return;}if(i==5){showShelf();return;}if(i==4){reader.light=!reader.light;reader.invalidate();}else{int pos=reader.position();if(i==3)reader.cols=3-reader.cols;else reader.size=Math.max(20,Math.min(52,reader.size+(i==1?2:-2)));reader.layoutText(pos);}prefs.edit().putInt("cols",reader.cols).putInt("size",reader.size).putBoolean("light",reader.light).apply();}).show();}
+ SpeechReader narration; String speechKey=""; boolean speechPreview; AlertDialog speechVoiceDialog;
+ SpeechReader speaker(){
+  if(narration==null)narration=new SpeechReader(this,new SpeechReader.Listener(){
+   public void position(int offset){if(!speechPreview&&reader!=null&&current==reader)reader.revealSpeech(offset);}
+   public void range(int start,int end){if(reader!=null&&(!speechPreview||start<0)){reader.highlightSpeech(start,end);logState("speech highlight start="+start+" end="+end);}}
+    public void changed(){if(reader!=null)reader.invalidate();refreshReaderControls();}
+   public void finished(){toast(speechPreview?"试音结束":"本章朗读完成，换章后可再次开始");speechPreview=false;}
+   public void error(String message){speechPreview=false;toast(message);}
+  });return narration;
+ }
+ void stopNarration(){if(narration!=null)narration.stop();speechPreview=false;}
+ void pauseNarration(){if(narration!=null)narration.pause();}
+   protected void onPause(){if(readerSettings!=null)readerSettings.dismiss();if(narration!=null)narration.cancelVoicePreparation();if(speechVoiceDialog!=null){speechVoiceDialog.dismiss();speechVoiceDialog=null;}pauseNarration();super.onPause();}
+ String speechStatus(){return narration!=null&&narration.active()?narration.status():"";}
+ void speechControls(){
+   SpeechReader s=speaker();
+   String rateLabel=prefs.getInt("speech_protocol",0)==MiMoSpeech.PROTOCOL?"语速与停顿：通过情感提示词设置":"语速："+prefs.getFloat("speech_rate",1f)+" 倍";
+   String[] items={s.active()?(s.paused()?"继续朗读":"暂停朗读"):"从当前页开始朗读","停止朗读","AI 接口设置","朗读音色与情感",rateLabel,"AI 试音（约 50 字）"};
+   readerChoices("听书设置",s.status(),items,i->{
+    if(i==0)toggleNarration();
+    else if(i==1)stopNarration();else if(i==2)configureSpeech();else if(i==3)speechStyle();else if(i==4)speechRate();else beginNarration(true);
+   });
+ }
+ EditText speechInput(LinearLayout box,String title,String value,boolean secret){
+  TextView label=label(title,17,TEXT);box.addView(label,-1,px(35));
+  EditText input=new EditText(this);input.setTextSize(18);input.setTextColor(TEXT);input.setSingleLine(true);input.setInputType(secret?android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD:android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);input.setText(value);box.addView(input,-1,px(48));return input;
+ }
+ void configureSpeech(){
+  stopNarration();
+  if(speechKey.isEmpty())try{speechKey=SpeechSecret.load(this,prefs,prefs.getString("speech_url",""));}catch(Exception e){toast("已保存的 Key 无法解密，请重新填写");}
+  LinearLayout box=stack(1);box.setPadding(px(24),px(10),px(24),px(10));
+   TextView tip=label("支持小米 MiMo 与 OpenAI 兼容语音接口；需要联网和对应平台 Key，费用以平台为准。Key 仅加密保存在本机。",15,TEXT);tip.setSingleLine(false);box.addView(tip,-1,px(72));
+   EditText endpoint=speechInput(box,"完整语音 API 地址（HTTPS）",prefs.getString("speech_url",MiMoSpeech.ENDPOINT),false);
+  EditText key=speechInput(box,"API Key",speechKey,true);key.setSaveEnabled(false);
+   EditText model=speechInput(box,"语音模型（不是聊天模型）",prefs.getString("speech_model",MiMoSpeech.MODEL),false);
+   EditText voice=speechInput(box,"音色 ID（支持服务商的自定义音色 ID）",prefs.getString("speech_voice",MiMoSpeech.VOICE),false);
+   TextView protocol=label("接口与情感协议",17,TEXT);box.addView(protocol,-1,px(35));
+   Spinner format=new Spinner(this);String[] formats={"标准兼容（不传情感指令）","CosyVoice2：情感前缀","OpenAI：instructions 参数","小米 MiMo：JSON 内嵌 WAV"};format.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,formats));format.setSelection(prefs.getInt("speech_protocol",MiMoSpeech.PROTOCOL));box.addView(format,-1,px(48));
+   Button mimoPreset=new Button(this);mimoPreset.setText("使用小米 MiMo 预设（视频同类方案）");box.addView(mimoPreset,-1,px(48));mimoPreset.setOnClickListener(v->{if(!endpoint.getText().toString().trim().equals(MiMoSpeech.ENDPOINT))key.setText("");endpoint.setText(MiMoSpeech.ENDPOINT);model.setText(MiMoSpeech.MODEL);voice.setText(MiMoSpeech.VOICE);format.setSelection(MiMoSpeech.PROTOCOL);});
+   Button preset=new Button(this);preset.setText("使用硅基流动 CosyVoice2 预设");box.addView(preset,-1,px(48));preset.setOnClickListener(v->{if(!endpoint.getText().toString().trim().equals("https://api.siliconflow.cn/v1/audio/speech"))key.setText("");endpoint.setText("https://api.siliconflow.cn/v1/audio/speech");model.setText("FunAudioLLM/CosyVoice2-0.5B");voice.setText("FunAudioLLM/CosyVoice2-0.5B:claire");format.setSelection(1);});
+  ScrollView scroll=new ScrollView(this);scroll.addView(box);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("AI 朗读接口").setView(scroll).setPositiveButton("保存并启用",null).setNeutralButton("清除 Key",null).setNegativeButton("取消",null).create();dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+  dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{speechKey="";key.setText("");prefs.edit().remove("speech_secret").apply();toast("本机保存的 Key 已清除");});
+  dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   String url=endpoint.getText().toString().trim(),token=key.getText().toString().trim(),m=model.getText().toString().trim(),voiceId=voice.getText().toString().trim();
+   if(!SpeechReader.validEndpoint(url)){endpoint.setError("请填写完整 HTTPS 地址，不含账号密码、查询串或片段");endpoint.requestFocus();return;}
+   if(token.isEmpty()||token.indexOf('\n')>=0||token.indexOf('\r')>=0){key.setError("请填写有效 Key");key.requestFocus();return;}
+   if(m.isEmpty()){model.setError("请填写语音模型名");model.requestFocus();return;}
+   if(voiceId.isEmpty()){voice.setError("请填写音色 ID");voice.requestFocus();return;}
+   try{SpeechSecret.save(this,prefs,url,token);}catch(Exception ex){toast("本机安全存储不可用，未保存；请检查系统密钥库");return;}
+    speechKey=token;android.content.SharedPreferences.Editor saved=prefs.edit().putString("speech_url",url).putString("speech_model",m).putString("speech_voice",voiceId).putInt("speech_protocol",format.getSelectedItemPosition()).putBoolean("speech_ai",true).remove("speech_consent");
+    if(!MiMoSpeech.ENDPOINT.equals(url)||format.getSelectedItemPosition()!=MiMoSpeech.PROTOCOL||!MiMoSpeech.CLONE_MODEL.equals(m)||!voiceId.equals(prefs.getString("speech_voice","")))saved.remove("speech_profile");
+    saved.apply();dialog.dismiss();toast("已保存 AI 接口；选择 AI 试音可检查连接");
+  });
+ }
+   String speechInstruction(){MiMoVoices.Profile profile=MiMoVoices.find(prefs.getString("speech_profile",""));return prefs.getString("speech_instruction",profile==null?"请用自然中等偏快的普通话连贯朗读，句间短停，字尾干净，不拖腔，忠实朗读正文，不增加内容。":profile.defaultInstruction());}
+ void speechStyle(){
+    String[] styles={"自然叙述","温柔讲述","故事演绎","悬疑氛围","自定义情感提示词","填写音色 ID","小米 MiMo 内置音色","书童专属音色"};
+  String[] instructions={"请用自然流畅的普通话朗读，忠实朗读原文，不增加内容。","请用温柔、自然的普通话朗读，语句之间适当停顿，忠实朗读正文，不增加内容。","请像讲故事一样朗读，根据上下文表达喜怒哀乐，对话与旁白略有区分，不夸张，不增加内容。","请用低缓、克制且略有悬念的语气朗读，适当停顿，不增加内容。"};
+   new AlertDialog.Builder(this).setTitle("AI 情感（效果取决于模型）").setItems(styles,(d,i)->{
+     if(i==7){exclusiveSpeechVoices();return;}
+     if(i==6){if(prefs.getInt("speech_protocol",0)!=MiMoSpeech.PROTOCOL){toast("请先在 AI 接口设置中选择小米 MiMo 预设");return;}new AlertDialog.Builder(this).setTitle("小米 MiMo 音色").setItems(MiMoSpeech.VOICES,(a,b)->{stopNarration();prefs.edit().putString("speech_voice",MiMoSpeech.VOICES[b]).putString("speech_model",MiMoSpeech.MODEL).remove("speech_profile").apply();toast("已选择："+MiMoSpeech.VOICES[b]);}).setNegativeButton("返回",null).show();return;}
+   if(i<4){stopNarration();prefs.edit().putString("speech_instruction",instructions[i]).apply();toast("已设置："+styles[i]);return;}
+   LinearLayout box=stack(1);box.setPadding(px(20),px(10),px(20),px(10));EditText input=speechInput(box,i==4?"情感要求":"音色 ID",i==4?speechInstruction():prefs.getString("speech_voice","FunAudioLLM/CosyVoice2-0.5B:claire"),false);
+   if(i==4){input.setSingleLine(false);input.setMinLines(3);}
+    new AlertDialog.Builder(this).setTitle(styles[i]).setView(box).setPositiveButton("保存",(a,b)->{String value=input.getText().toString().trim();if(value.length()>500){toast("请控制在 500 字以内");return;}stopNarration();android.content.SharedPreferences.Editor saved=prefs.edit().putString(i==4?"speech_instruction":"speech_voice",value);if(i==5){saved.remove("speech_profile");if(prefs.getInt("speech_protocol",0)==MiMoSpeech.PROTOCOL)saved.putString("speech_model",MiMoSpeech.MODEL);}saved.apply();}).setNegativeButton("取消",null).show();
+  }).setNegativeButton("返回",null).show();
+  }
+  void exclusiveSpeechVoices(){
+   stopNarration();
+   AlertDialog waiting=new AlertDialog.Builder(this).setTitle("书童专属音色").setMessage("正在本机检查参考样音，无需 Key…").setNegativeButton("取消",(d,i)->{speaker().cancelVoicePreparation();speechVoiceDialog=null;}).create();
+   speechVoiceDialog=waiting;waiting.setOnCancelListener(d->{speaker().cancelVoicePreparation();speechVoiceDialog=null;});waiting.show();
+   speaker().voiceStates(states->{
+    if(speechVoiceDialog!=waiting||isFinishing())return;waiting.dismiss();
+    String selected=prefs.getString("speech_profile","");String[] choices=new String[MiMoVoices.ALL.length];
+    for(int i=0;i<choices.length;i++){MiMoVoices.Profile p=MiMoVoices.ALL[i];choices[i]=p.name+(p.id.equals(selected)?" · 当前":"")+"\n"+states[i];}
+    AlertDialog list=new AlertDialog.Builder(this).setTitle("书童专属音色").setItems(choices,(d,i)->{speechVoiceDialog=null;prepareExclusiveSpeechVoice(MiMoVoices.ALL[i]);}).setNegativeButton("返回",(d,i)->speechVoiceDialog=null).create();
+    speechVoiceDialog=list;list.setOnCancelListener(d->speechVoiceDialog=null);list.show();
+   });
+  }
+  SpeechReader.Cloud speechCloud(String url,String profile){
+   return new SpeechReader.Cloud(url,speechKey,prefs.getString("speech_model",""),prefs.getString("speech_voice",""),speechInstruction(),prefs.getInt("speech_protocol",0),profile,()->SpeechSecret.load(getApplicationContext(),prefs,url));
+  }
+  void prepareExclusiveSpeechVoice(MiMoVoices.Profile profile){
+   String url=prefs.getString("speech_url","");
+   if(!MiMoSpeech.ENDPOINT.equals(url)||prefs.getInt("speech_protocol",0)!=MiMoSpeech.PROTOCOL){toast("请先在 AI 接口设置中保存小米 MiMo 官方预设，再选择专属音色");return;}
+   AlertDialog progress=new AlertDialog.Builder(this).setTitle(profile.name).setMessage("正在检查本机参考样音…").setNegativeButton("取消",(d,i)->{speaker().cancelVoicePreparation();speechVoiceDialog=null;}).create();
+   speechVoiceDialog=progress;progress.setOnCancelListener(d->{speaker().cancelVoicePreparation();speechVoiceDialog=null;});progress.show();
+   speaker().prepareVoice(profile,speechCloud(url,""),new SpeechReader.VoiceListener(){
+    public void progress(String message){if(speechVoiceDialog==progress)progress.setMessage(message);}
+    public void ready(boolean generated){
+     if(speechVoiceDialog!=progress||isFinishing())return;progress.dismiss();speechVoiceDialog=null;stopNarration();
+      prefs.edit().putString("speech_profile",profile.id).putString("speech_model",MiMoSpeech.CLONE_MODEL).putString("speech_instruction",profile.defaultInstruction()).putBoolean("speech_ai",true).apply();
+     AlertDialog success=new AlertDialog.Builder(Main.this).setTitle("专属音色已就绪").setMessage("已选择："+profile.name+"\n"+(generated?"参考样音已保存，以后直接复用，无需再次创建。":"已复用本机参考样音，无需再次创建。")+"\nAI 试音将使用此参考样音克隆朗读。").setPositiveButton("AI 试音",(d,i)->{speechVoiceDialog=null;beginNarration(true);}).setNegativeButton("返回音色列表",(d,i)->{speechVoiceDialog=null;exclusiveSpeechVoices();}).create();speechVoiceDialog=success;success.setOnCancelListener(d->speechVoiceDialog=null);success.show();
+    }
+    public void error(String message){if(speechVoiceDialog!=progress||isFinishing())return;progress.dismiss();speechVoiceDialog=null;new AlertDialog.Builder(Main.this).setTitle("专属音色未创建").setMessage(message+"\n\n原音色和设置未改变，可稍后重新选择。").setPositiveButton("知道了",null).show();}
+   });
+  }
+  void speechRate(){if(prefs.getInt("speech_protocol",0)==MiMoSpeech.PROTOCOL){speechStyle();return;}final float[] values={.75f,1f,1.15f,1.3f,1.5f};new AlertDialog.Builder(this).setTitle("朗读速度").setItems(new String[]{"0.75 倍","1.0 倍","1.15 倍","1.3 倍","1.5 倍"},(d,i)->{stopNarration();prefs.edit().putFloat("speech_rate",values[i]).apply();toast("语速已更新，重新开始朗读后生效");}).show();}
+ void beginNarration(boolean preview){
+  if(!preview&&(reader==null||current!=reader||loading||website))return;
+   String url=prefs.getString("speech_url","");
+    if(!SpeechReader.validEndpoint(url)||(!prefs.contains("speech_secret")&&speechKey.isEmpty())){configureSpeech();return;}
+    String profile=prefs.getString("speech_profile","");if(!profile.isEmpty()&&(!MiMoSpeech.ENDPOINT.equals(url)||prefs.getInt("speech_protocol",0)!=MiMoSpeech.PROTOCOL)){toast("专属音色仅支持已配置的小米 MiMo 官方接口，请重新选择音色");return;}
+   if(!url.equals(prefs.getString("speech_consent",""))){new AlertDialog.Builder(this).setTitle("使用 AI 生成语音").setMessage("正在朗读的正文会分段发送到：\n"+Uri.parse(url).getHost()+"\n\n可能产生服务商费用，实际语音由 AI 生成。播放时会提前生成下一段，可随时暂停或停止。").setPositiveButton("同意并开始",(d,i)->{prefs.edit().putString("speech_consent",url).apply();beginNarration(preview);}).setNegativeButton("取消",null).show();return;}
+  stopNarration();speechPreview=preview;
+   SpeechReader.Cloud cloud=speechCloud(url,prefs.getString("speech_profile",""));
+  speaker().start(preview?"夜色渐渐笼罩海面。她轻轻推开木门，微笑着说：“你终于回来了。”远处的灯塔亮了，像一个温柔的回答。":reader.body,preview?0:reader.position(),prefs.getFloat("speech_rate",1f),cloud);
+ }
+
+ AlertDialog readerSettings;
+ TextView readerPlay,readerPlayback,readerFont,readerColumns,readerPaper;
+ void toggleNarration(){
+  if(reader==null||current!=reader||loading||website||toc)return;
+  SpeechReader s=speaker();
+  if(speechPreview){stopNarration();beginNarration(false);}
+  else if(!s.active())beginNarration(false);
+  else if(s.paused())s.resume();else s.pause();
+  logState("reader speech shortcut active="+s.active()+" paused="+s.paused()+" "+s.diagnostics());
+ }
+ String readerVoiceName(){MiMoVoices.Profile p=MiMoVoices.find(prefs.getString("speech_profile",""));return p!=null?p.name:prefs.getString("speech_voice",MiMoSpeech.VOICE);}
+ void refreshReaderControls(){
+  if(readerSettings==null||readerPlay==null)return;
+  boolean active=narration!=null&&narration.active(),paused=active&&narration.paused();
+  readerPlay.setText(speechPreview?"开始正文朗读":active?(paused?"继续朗读":"暂停朗读"):"开始朗读");
+  readerPlayback.setText((speechPreview?"试音中，点击开始正文朗读":active?narration.status():"从当前页开始听书")+"　 ·　 "+readerVoiceName());
+  if(reader!=null){readerFont.setText(reader.size==23?"默认":"字号 "+reader.size);readerColumns.setText(reader.cols==1?"单栏":"双栏");readerPaper.setText(reader.light?"暖纸":"夜读");}
+ }
+ TextView readerButton(FrameLayout f,String text,int x,int y,int width,boolean primary,Runnable run){
+  TextView b=tap(txt(f,text,x,y,width,76,28,primary?PAPER:TEXT,false),run);b.setGravity(Gravity.CENTER);b.setTypeface(Typeface.DEFAULT_BOLD);b.setBackground(highlight(primary?RED:0,TEXT,primary?0:1));b.setId(View.generateViewId());return b;
+ }
+ void readerDialog(AlertDialog d,FrameLayout f,int width,int height,View focus){
+  readerSettings=d;
+  d.setOnDismissListener(v->{if(readerSettings==d){readerSettings=null;readerPlay=readerPlayback=readerFont=readerColumns=readerPaper=null;}if(current==reader&&panel==null)reader.requestFocus();});
+  d.setOnKeyListener((v,k,e)->{if(!ReaderKeys.toggle(k))return false;if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){d.dismiss();toggleNarration();}return true;});
+  d.show();Window w=d.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setLayout(dp(width),dp(height));w.setDimAmount(.55f);w.getDecorView().setSystemUiVisibility(5894);focus.requestFocus();
+ }
+ void saveReaderAppearance(){prefs.edit().putInt("cols",reader.cols).putInt("size",reader.size).putBoolean("light",reader.light).apply();refreshReaderControls();}
+ void readerSize(int delta){int pos=reader.position();reader.size=Math.max(20,Math.min(52,reader.size+delta));reader.layoutText(pos);saveReaderAppearance();}
+ void menu(){
+  if(reader==null||current!=reader||loading||toc||website)return;
+  if(readerSettings!=null&&readerSettings.isShowing())return;
+  FrameLayout f=new FrameLayout(this);f.setBackground(ink(PAPER,EDGE,1));
+  txt(f,"阅读设置",52,28,850,74,46,TEXT,true);txt(f,reader.title,52,108,1090,46,24,MUTED,false);
+  AlertDialog d=new AlertDialog.Builder(this).setView(f).create();
+  TextView close=readerButton(f,"返回阅读",1160,44,224,false,d::dismiss);
+  rule(f,52,182,1336,1,EDGE);
+  txt(f,"听书",52,208,170,46,30,TEXT,true);
+  readerPlayback=txt(f,"",52,270,850,52,26,MUTED,false);
+  readerPlay=readerButton(f,"开始朗读",960,218,200,true,()->toggleNarration());
+  TextView stop=readerButton(f,"停止",1184,218,200,false,this::stopNarration);
+  rule(f,52,350,1336,1,0xffcec7ba);
+  txt(f,"正文字号",52,376,310,76,30,TEXT,false);
+  readerFont=txt(f,"",640,376,250,76,28,MUTED,false);
+  TextView smaller=readerButton(f,"减小",960,376,200,false,()->readerSize(-2));
+  TextView larger=readerButton(f,"增大",1184,376,200,false,()->readerSize(2));
+  txt(f,"页面排版",52,478,310,76,30,TEXT,false);
+  readerColumns=txt(f,"",640,478,250,76,28,MUTED,false);
+  TextView columns=readerButton(f,"切换单双栏",960,478,424,false,()->{int pos=reader.position();reader.cols=3-reader.cols;reader.layoutText(pos);saveReaderAppearance();});
+  txt(f,"阅读纸色",52,580,310,76,30,TEXT,false);
+  readerPaper=txt(f,"",640,580,250,76,28,MUTED,false);
+  TextView paper=readerButton(f,"切换暖纸 / 夜读",960,580,424,false,()->{reader.light=!reader.light;reader.invalidate();saveReaderAppearance();});
+  rule(f,52,686,1336,1,0xffcec7ba);
+  TextView directory=readerButton(f,"章节目录",52,712,252,false,()->{d.dismiss();contents(chapter);});
+  TextView voices=readerButton(f,"朗读音色",328,712,252,false,()->{d.dismiss();exclusiveSpeechVoices();});
+  TextView more=readerButton(f,"听书设置",604,712,252,false,()->{d.dismiss();speechControls();});
+  TextView shelfButton=readerButton(f,"返回书架",1132,712,252,false,()->{d.dismiss();showShelf();});
+  txt(f,"方向键选择　 ·　 OK 确认　 ·　 返回关闭　 ·　 设置键直接播放 / 暂停",52,812,1336,46,24,MUTED,false);
+  readerDialog(d,f,1440,900,readerPlay);refreshReaderControls();
+  // Explicit vertical lanes keep the four-way remote out of passive labels.
+  View[] lane={readerPlay,smaller,columns,paper,more};
+  for(int i=0;i<lane.length;i++){if(i>0)lane[i].setNextFocusUpId(lane[i-1].getId());if(i+1<lane.length)lane[i].setNextFocusDownId(lane[i+1].getId());}
+  readerPlay.setNextFocusUpId(close.getId());close.setNextFocusDownId(readerPlay.getId());
+  stop.setNextFocusDownId(larger.getId());larger.setNextFocusDownId(columns.getId());shelfButton.setNextFocusUpId(paper.getId());
+  logState("reader settings opened");
+ }
+ void readerChoices(String title,String subtitle,String[] items,Pick pick){
+  FrameLayout f=new FrameLayout(this);f.setBackground(ink(PAPER,EDGE,1));
+  txt(f,title,48,24,1000,74,46,TEXT,true);txt(f,subtitle,48,104,1000,50,26,MUTED,false);rule(f,48,174,1000,1,EDGE);
+  AlertDialog d=new AlertDialog.Builder(this).setView(f).create();TextView first=null;
+  for(int i=0;i<items.length;i++){final int j=i;TextView row=readerButton(f,items[i],48,200+i*84,1000,i==0,()->{d.dismiss();pick.pick(j);});row.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);row.setPadding(dp(24),0,dp(24),0);if(i==0)first=row;}
+  readerButton(f,"返回阅读",48,220+items.length*84,1000,false,d::dismiss);
+  readerDialog(d,f,1096,330+items.length*84,first);
+ }
+
  public void onBackPressed(){if(authPage){stop();checkAccount();return;}if(panel!=null&&!loading&&!website){dismissPanel();return;}if(loading||website){stop();return;}if(toc){toc=false;if(reader!=null)show(reader);else details();return;}if(reader!=null){details();return;}if(detail){detail=false;if(section.equals("我的书架")){books=shelf;if(shelf.length()==0){home();return;}}if(section.length()>0)results();else home();return;}if(section.length()>0)home();else finish();}
  public boolean dispatchKeyEvent(KeyEvent e){int k=e.getKeyCode();
+   int readerAction=ReaderKeys.action(k,reader!=null&&current==reader&&!toc&&!website&&!loading,panel!=null||readerSettings!=null);
+   if(readerAction!=ReaderKeys.NONE){if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){if(readerAction==ReaderKeys.MENU)menu();else toggleNarration();}return true;}
   if(panel!=null&&!loading&&!website&&k==KEYCODE_MENU){if(e.getAction()==0&&e.getRepeatCount()==0)dismissPanel();return true;}
   if(k==KEYCODE_MENU&&!loading&&!website&&!toc&&reader==null&&!onRanks()){
    if(e.getAction()==0&&e.getRepeatCount()==0)extras();return true;
@@ -434,9 +620,9 @@ public class Main extends Activity {
   if(onRanks()&&(k==KEYCODE_MENU||k==KEYCODE_PAGE_UP||k==KEYCODE_PAGE_DOWN)){
    if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){if(k==KEYCODE_MENU)chooseRank();else loadRank(ranking,rankPage+(k==KEYCODE_PAGE_UP?-1:1));}return true;
   }
-  if(reader!=null&&!toc&&!website&&!loading&&(k==23||k==66||k==82)){if(e.getAction()==0&&e.getRepeatCount()==0)menu();return true;}if(loading&&(k>=19&&k<=23||k==66||k==82||k==92||k==93))return true;return super.dispatchKeyEvent(e);}
+   if(loading&&(k>=19&&k<=23||k==66||k==82||k==92||k==93))return true;return super.dispatchKeyEvent(e);}
  public boolean onKeyDown(int k,KeyEvent e){if(loading&&k!=KEYCODE_BACK)return true;
-  if(!website&&reader!=null&&!toc&&k!=KEYCODE_BACK){if(e.getRepeatCount()>0)return true;switch(k){case KEYCODE_DPAD_LEFT:case KEYCODE_PAGE_UP:reader.turn(-1);break;case KEYCODE_DPAD_RIGHT:case KEYCODE_PAGE_DOWN:reader.turn(1);break;case KEYCODE_DPAD_UP:read(chapter-1,0);break;case KEYCODE_DPAD_DOWN:read(chapter+1,0);break;case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:case KEYCODE_MENU:menu();break;default:return super.onKeyDown(k,e);}return true;}return super.onKeyDown(k,e);}
+  if(!website&&reader!=null&&!toc&&k!=KEYCODE_BACK){if(e.getRepeatCount()>0)return true;switch(k){case KEYCODE_DPAD_LEFT:case KEYCODE_PAGE_UP:reader.turn(-1);break;case KEYCODE_DPAD_RIGHT:case KEYCODE_PAGE_DOWN:reader.turn(1);break;case KEYCODE_DPAD_UP:read(chapter-1,0);break;case KEYCODE_DPAD_DOWN:read(chapter+1,0);break;case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:menu();break;default:return super.onKeyDown(k,e);}return true;}return super.onKeyDown(k,e);}
  interface Done{void accept(Object val);}
  static GeckoRuntime runtime;
  GeckoSession session;
@@ -478,7 +664,7 @@ public class Main extends Activity {
   Page page=new Page();h.postDelayed(()->{if(session==null)page.fail("初始化超时");},20000);
   try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(page::ready,e->page.fail(e.getClass().getSimpleName()));}catch(RuntimeException|LinkageError e){page.fail(e.getClass().getSimpleName());}
  }
- public void onDestroy(){pool.shutdownNow();serial++;h.removeCallbacksAndMessages(null);closePage();super.onDestroy();}
+ public void onDestroy(){if(narration!=null)narration.close();speechKey="";pool.shutdownNow();serial++;h.removeCallbacksAndMessages(null);closePage();super.onDestroy();}
  String sample(int chapterIndex){
   if(chapterIndex==0)return "风从山口吹来，邮差把小船系在老榕树旁。今天只有一封信，信封上没有地址，只有一道蓝色的潮线。\n她找遍岛上的门牌，又把信封翻过来。那条细细的线在她掌心里慢慢移动。\n远处的灯塔亮了一下，潮线正指着那里。";
   if(chapterIndex==2)return "清早，海水退去，台阶上留下一枚贝壳。邮差把回信放进旧邮筒，听见远方传来一声汽笛。\n她把贝壳放在窗前。从那天起，每逢涨潮，信箱里便会响起细细的沙声。\n偶尔，也有一封写着明天日期的来信。";
@@ -487,7 +673,8 @@ public class Main extends Activity {
  class Reader extends View{
   final String body,title;
   int size=prefs.getInt("size",23),cols=prefs.getInt("cols",2),p,initial,w,step;
-  boolean light=prefs.getBoolean("light",true);
+   boolean light=prefs.getBoolean("light",true);
+   int speechStart=-1,speechEnd=-1;
   final TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);
   StaticLayout layout;final ArrayList<Integer> starts=new ArrayList<>();
   Reader(String text,int pos){super(Main.this);body=text;initial=pos;
@@ -514,14 +701,16 @@ public class Main extends Activity {
   int position(){return starts.isEmpty()?0:layout.getLineStart(starts.get(p));}
   String numbering(){return two(p/cols+1)+"　/　"+two((starts.size()+cols-1)/cols);}
   void save(){logState("folio reader chapter="+chapter+" page="+numbering());prefs.edit().putString("cid"+id(),chapters.optJSONArray(chapter).optString(0)).putInt("pos"+id(),position()).putString("note"+id(),chapters.optJSONArray(chapter).optString(1)+"   ·   "+numbering()).apply();}
-  void turn(int dir){if(starts.isEmpty())return;int n=p+dir*cols;if(n<0||n>=starts.size()){read(chapter+dir,dir<0?-1:0);return;}p=n;save();invalidate();}
+   void revealSpeech(int offset){if(layout==null||starts.isEmpty())return;int line=layout.getLineForOffset(Math.min(body.length(),offset));int j=Collections.binarySearch(starts,line);int target=(j<0?-j-2:j)/cols*cols;if(target!=p){p=target;save();}invalidate();}
+   void highlightSpeech(int start,int end){speechStart=start;speechEnd=end;invalidate();}
+  void turn(int dir){stopNarration();if(starts.isEmpty())return;int n=p+dir*cols;if(n<0||n>=starts.size()){read(chapter+dir,dir<0?-1:0);return;}p=n;save();invalidate();}
   void drawLabel(Canvas c,TextPaint t,String text,int x,int y,int max){c.drawText(TextUtils.ellipsize(text,t,dp(max),TextUtils.TruncateAt.END).toString(),dp(x),dp(y),t);}
   protected void onDraw(Canvas c){
    int fg=light?TEXT:0xfff3efe6,accent=light?RED:0xffe78270;c.drawColor(light?PAPER:0xff141311);if(starts.isEmpty())return;
    TextPaint m=new TextPaint(Paint.ANTI_ALIAS_FLAG);m.setColor(fg);m.setTextSize(dp(24));
    drawLabel(c,m,"←　"+book.optString(1),124,110,510);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,"我的书架",1796,110,200);
    c.drawRect(dp(124),dp(149),dp(1796),dp(151),m);c.drawRect(dp(124),dp(153),dp(1796),dp(155),m);c.drawRect(dp(88),dp(988),dp(1832),dp(990),m);
-   m.setTextAlign(Paint.Align.LEFT);m.setColor(light?MUTED:0xffb0a99c);drawLabel(c,m,"左右键　翻页　　　 上下键　换章　　　 OK　阅读设置",88,1035,1340);
+    m.setTextAlign(Paint.Align.LEFT);m.setColor(light?MUTED:0xffb0a99c);String speech=speechStatus();drawLabel(c,m,speech.isEmpty()?"左右键 翻页　 上下键 换章　 OK 阅读设置　 设置键 开始听书":speech+"　 /　 设置键 播放·暂停　 OK 阅读设置",88,1035,1340);
    m.setColor(accent);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,numbering(),1832,1035,410);
    m.setTextAlign(Paint.Align.CENTER);m.setTypeface(song);drawLabel(c,m,"━━　"+(id().equals("demo")?"第 "+two(chapter+1)+" 章　/　"+shortChapter(chapters.optJSONArray(chapter).optString(1)):title),960,110,628);
    m.setColor(fg);m.setTextAlign(Paint.Align.LEFT);m.setTextSize(dp(54));
@@ -531,7 +720,14 @@ public class Main extends Activity {
     int first=starts.get(p+j),end=p+j+1<starts.size()?starts.get(p+j+1):layout.getLineCount();int x=dp(124)+j*(w+dp(104)),y=dp(first==0?327:213);
     for(int l=first;l<end;l++){
      if(l!=first)y+=gap(l);int a=layout.getLineStart(l),b=layout.getLineEnd(l);if(b>a&&body.charAt(b-1)=='\n')b--;
-     c.drawText(body,a,b,x,y+(step-fm.ascent-fm.descent)/2,paint);y+=step;
+      float baseline=y+(step-fm.ascent-fm.descent)/2;
+      int redStart=Math.max(a,speechStart),redEnd=Math.min(b,speechEnd);
+      if(redStart<redEnd){
+       paint.setColor(fg);c.drawText(body,a,redStart,x,baseline,paint);
+       float redX=x+paint.measureText(body,a,redStart);paint.setColor(accent);c.drawText(body,redStart,redEnd,redX,baseline,paint);
+       float tailX=x+paint.measureText(body,a,redEnd);paint.setColor(fg);c.drawText(body,redEnd,b,tailX,baseline,paint);
+      }else{paint.setColor(fg);c.drawText(body,a,b,x,baseline,paint);}
+      y+=step;
     }
    }
    if(cols==2){m.setAlpha(50);c.drawLine(getWidth()/2,dp(213),getWidth()/2,dp(840),m);}

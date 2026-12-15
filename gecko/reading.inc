@@ -6,7 +6,8 @@
  class Reader extends View{
   final String body,title;
   int size=prefs.getInt("size",23),cols=prefs.getInt("cols",2),p,initial,w,step;
-  boolean light=prefs.getBoolean("light",true);
+   boolean light=prefs.getBoolean("light",true);
+   int speechStart=-1,speechEnd=-1;
   final TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);
   StaticLayout layout;final ArrayList<Integer> starts=new ArrayList<>();
   Reader(String text,int pos){super(Main.this);body=text;initial=pos;
@@ -33,14 +34,16 @@
   int position(){return starts.isEmpty()?0:layout.getLineStart(starts.get(p));}
   String numbering(){return two(p/cols+1)+"　/　"+two((starts.size()+cols-1)/cols);}
   void save(){logState("folio reader chapter="+chapter+" page="+numbering());prefs.edit().putString("cid"+id(),chapters.optJSONArray(chapter).optString(0)).putInt("pos"+id(),position()).putString("note"+id(),chapters.optJSONArray(chapter).optString(1)+"   ·   "+numbering()).apply();}
-  void turn(int dir){if(starts.isEmpty())return;int n=p+dir*cols;if(n<0||n>=starts.size()){read(chapter+dir,dir<0?-1:0);return;}p=n;save();invalidate();}
+   void revealSpeech(int offset){if(layout==null||starts.isEmpty())return;int line=layout.getLineForOffset(Math.min(body.length(),offset));int j=Collections.binarySearch(starts,line);int target=(j<0?-j-2:j)/cols*cols;if(target!=p){p=target;save();}invalidate();}
+   void highlightSpeech(int start,int end){speechStart=start;speechEnd=end;invalidate();}
+  void turn(int dir){stopNarration();if(starts.isEmpty())return;int n=p+dir*cols;if(n<0||n>=starts.size()){read(chapter+dir,dir<0?-1:0);return;}p=n;save();invalidate();}
   void drawLabel(Canvas c,TextPaint t,String text,int x,int y,int max){c.drawText(TextUtils.ellipsize(text,t,dp(max),TextUtils.TruncateAt.END).toString(),dp(x),dp(y),t);}
   protected void onDraw(Canvas c){
    int fg=light?TEXT:0xfff3efe6,accent=light?RED:0xffe78270;c.drawColor(light?PAPER:0xff141311);if(starts.isEmpty())return;
    TextPaint m=new TextPaint(Paint.ANTI_ALIAS_FLAG);m.setColor(fg);m.setTextSize(dp(24));
    drawLabel(c,m,"←　"+book.optString(1),124,110,510);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,"我的书架",1796,110,200);
    c.drawRect(dp(124),dp(149),dp(1796),dp(151),m);c.drawRect(dp(124),dp(153),dp(1796),dp(155),m);c.drawRect(dp(88),dp(988),dp(1832),dp(990),m);
-   m.setTextAlign(Paint.Align.LEFT);m.setColor(light?MUTED:0xffb0a99c);drawLabel(c,m,"左右键　翻页　　　 上下键　换章　　　 OK　阅读设置",88,1035,1340);
+    m.setTextAlign(Paint.Align.LEFT);m.setColor(light?MUTED:0xffb0a99c);String speech=speechStatus();drawLabel(c,m,speech.isEmpty()?"左右键 翻页　 上下键 换章　 OK 阅读设置　 设置键 开始听书":speech+"　 /　 设置键 播放·暂停　 OK 阅读设置",88,1035,1340);
    m.setColor(accent);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,numbering(),1832,1035,410);
    m.setTextAlign(Paint.Align.CENTER);m.setTypeface(song);drawLabel(c,m,"━━　"+(id().equals("demo")?"第 "+two(chapter+1)+" 章　/　"+shortChapter(chapters.optJSONArray(chapter).optString(1)):title),960,110,628);
    m.setColor(fg);m.setTextAlign(Paint.Align.LEFT);m.setTextSize(dp(54));
@@ -50,7 +53,14 @@
     int first=starts.get(p+j),end=p+j+1<starts.size()?starts.get(p+j+1):layout.getLineCount();int x=dp(124)+j*(w+dp(104)),y=dp(first==0?327:213);
     for(int l=first;l<end;l++){
      if(l!=first)y+=gap(l);int a=layout.getLineStart(l),b=layout.getLineEnd(l);if(b>a&&body.charAt(b-1)=='\n')b--;
-     c.drawText(body,a,b,x,y+(step-fm.ascent-fm.descent)/2,paint);y+=step;
+      float baseline=y+(step-fm.ascent-fm.descent)/2;
+      int redStart=Math.max(a,speechStart),redEnd=Math.min(b,speechEnd);
+      if(redStart<redEnd){
+       paint.setColor(fg);c.drawText(body,a,redStart,x,baseline,paint);
+       float redX=x+paint.measureText(body,a,redStart);paint.setColor(accent);c.drawText(body,redStart,redEnd,redX,baseline,paint);
+       float tailX=x+paint.measureText(body,a,redEnd);paint.setColor(fg);c.drawText(body,redEnd,b,tailX,baseline,paint);
+      }else{paint.setColor(fg);c.drawText(body,a,b,x,baseline,paint);}
+      y+=step;
     }
    }
    if(cols==2){m.setAlpha(50);c.drawLine(getWidth()/2,dp(213),getWidth()/2,dp(840),m);}

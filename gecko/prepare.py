@@ -21,8 +21,14 @@ s=s[:s.index(' class Reader extends')]+(base/'reading.inc').read_text('utf8')+'\
 s=s.replace('if(i==5){detail=toc=false;home();','if(i==5){showShelf();').replace('busy=label("正在读取起点公开页…  返回可取消",24,MINT)','busy=label("正在读取起点公开页…  返回可取消",20,RED)').replace('busy.setBackgroundColor(BG)','busy.setBackgroundColor(PAPER)')
 s=s.replace('root.setBackgroundColor(BG)','root.setBackgroundColor(PAPER)').replace('books=(JSONArray)val;section=name;', 'resetView();books=(JSONArray)val;section=name;')
 s=s.replace('onDestroy(){serial++;','onDestroy(){pool.shutdownNow();serial++;')
+splice(' void menu(){',' public void onBackPressed(){',(base/'narration.inc').read_text('utf8')+'\n'+(base/'reader-controls.inc').read_text('utf8')+'\n')
+s=s.replace('void show(View v){','void show(View v){if(current instanceof Reader&&v!=current)stopNarration();')
+s=s.replace('void read(int i,int offset){','void read(int i,int offset){stopNarration();')
+s=s.replace('public void onDestroy(){','public void onDestroy(){if(narration!=null)narration.close();speechKey="";')
 splice(' void results()', ' void open(JSONArray b)', (base/'ranks.inc').read_text('utf8')+'\n')
 s=s.replace('int k=e.getKeyCode();if(reader!=null', '''int k=e.getKeyCode();
+   int readerAction=ReaderKeys.action(k,reader!=null&&current==reader&&!toc&&!website&&!loading,panel!=null||readerSettings!=null);
+   if(readerAction!=ReaderKeys.NONE){if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){if(readerAction==ReaderKeys.MENU)menu();else toggleNarration();}return true;}
   if(panel!=null&&!loading&&!website&&k==KEYCODE_MENU){if(e.getAction()==0&&e.getRepeatCount()==0)dismissPanel();return true;}
   if(k==KEYCODE_MENU&&!loading&&!website&&!toc&&reader==null&&!onRanks()){
    if(e.getAction()==0&&e.getRepeatCount()==0)extras();return true;
@@ -30,7 +36,9 @@ s=s.replace('int k=e.getKeyCode();if(reader!=null', '''int k=e.getKeyCode();
   if(onRanks()&&(k==KEYCODE_MENU||k==KEYCODE_PAGE_UP||k==KEYCODE_PAGE_DOWN)){
    if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){if(k==KEYCODE_MENU)chooseRank();else loadRank(ranking,rankPage+(k==KEYCODE_PAGE_UP?-1:1));}return true;
   }
-  if(reader!=null''')
+   if(reader!=null''')
+s=s.replace('if(reader!=null&&!toc&&!website&&!loading&&(k==23||k==66||k==82)){if(e.getAction()==0&&e.getRepeatCount()==0)menu();return true;}','')
+s=s.replace('case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:case KEYCODE_MENU:menu();break;', 'case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:menu();break;')
 assert 'if(onRanks()' in s and 'void loadRank(' in s and 'void details()' in s and 'void login()' in s and 'void open(JSONArray b,boolean resume)' in s and 'void read(int i,int offset)' in s
 (dest/'Main.java').write_text(s,'utf8');shutil.copyfile(src/'Pages.java',dest/'Pages.java')
 (base/'src/main/assets/reader/extract.js').write_text('const extract='+ (base.parent/'assets/source.js').read_text('utf8').replace("get(document,'.book-meta .author'),out]", """get(document,'.book-meta .author,.book-info .author'),out,(document.querySelector('meta[property="og:description"]')?.content||'').trim().slice(0,800)]""")+(base/'bridge.js').read_text('utf8'),'utf8')

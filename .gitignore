@@ -8,5 +8,18 @@ build/
 *.aab
 local.properties
 
+# 签名私钥与密码文件绝不提交
 private/
 rollback-010/
+
+# adb / uiautomator 抓取的界面转储与截图，仅供本机调试
+/*.xml
+/*.png
+*.idsig
+*.db
+%SystemDrive%/
+
+# 旧版构建的中间文件；0.1.1 说明已并入 README 历史章节
+res/
+jsoup.jar
+patch011.py
