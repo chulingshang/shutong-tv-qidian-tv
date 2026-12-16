@@ -43,10 +43,10 @@
    for(Map.Entry<String,String> entry:map.entrySet()){
     String code=entry.getKey(),name=entry.getValue();boolean active=isRank?code.equals(key):name.equals(chosen);
     int x=(isRank?88:1000)+i%cols*(w+8),y=445+i/cols*step;i++;
-    rule(f,x,y+step-9,w,1,0xffd6d0c4);
-    TextView t=tap(txt(f,name,x,y,w,step-8,30,active&&isRank?PAPER:active?RED:TEXT,false),()->{if(isRank)filter(code,true);else requestRank(key,code,1);});t.setGravity(Gravity.CENTER);
+    rule(f,x,y+step-9,w,1,EDGE);
+    TextView t=tap(txt(f,name,x,y,w,step-8,30,active&&isRank?PRIMARY_TEXT:active?RED:TEXT,false),()->{if(isRank)filter(code,true);else requestRank(key,code,1);});t.setGravity(Gravity.CENTER);
     if(active&&isRank){selectedRank=t;t.setBackground(highlight(RED,0,0));}
-    if(!isRank){if(active){selectedGenre=t;t.setBackground(highlight(0xfff3e3dc,RED,2));}t.setOnFocusChangeListener((v,has)->{if(has)title.setText(rankNames.get(key)+"　/　"+name);});}
+    if(!isRank){if(active){selectedGenre=t;t.setBackground(highlight(SELECTION,RED,2));}t.setOnFocusChangeListener((v,has)->{if(has)title.setText(rankNames.get(key)+"　/　"+name);});}
    }
   }
   rule(f,88,881,1744,1,EDGE);txt(f,genres.size()>1?"选好榜单后，按 OK 选择分类。选择「全部」可查看该榜总榜。":"本榜暂未识别到独立分类，可选择「全部」查看总榜。",88,894,1700,58,24,MUTED,false);

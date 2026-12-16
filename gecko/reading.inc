@@ -6,13 +6,12 @@
  class Reader extends View{
   final String body,title;
   int size=prefs.getInt("size",23),cols=prefs.getInt("cols",2),p,initial,w,step;
-   boolean light=prefs.getBoolean("light",true);
    int speechStart=-1,speechEnd=-1;
   final TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);
   StaticLayout layout;final ArrayList<Integer> starts=new ArrayList<>();
   Reader(String text,int pos){super(Main.this);body=text;initial=pos;
    title=id().equals("demo")?new String[]{"第一章　潮声","第二章　灯塔","第三章　归信"}[chapter]:chapters.optJSONArray(chapter).optString(1);
-   setFocusable(true);setKeepScreenOn(true);setOnClickListener(v->menu());paint.setTypeface(song);
+   setFocusable(true);setKeepScreenOn(true);setOnClickListener(v->{if(narration!=null&&narration.active())pauseToggleNarration();else menu();});paint.setTypeface(song);
   }
   protected void onSizeChanged(int x,int y,int ox,int oy){layoutText(layout==null?initial:position());}
   int gap(int line){return line>0&&body.charAt(layout.getLineStart(line)-1)=='\n'?dp(26):0;}
@@ -33,17 +32,17 @@
   }
   int position(){return starts.isEmpty()?0:layout.getLineStart(starts.get(p));}
   String numbering(){return two(p/cols+1)+"　/　"+two((starts.size()+cols-1)/cols);}
-  void save(){logState("folio reader chapter="+chapter+" page="+numbering());prefs.edit().putString("cid"+id(),chapters.optJSONArray(chapter).optString(0)).putInt("pos"+id(),position()).putString("note"+id(),chapters.optJSONArray(chapter).optString(1)+"   ·   "+numbering()).apply();}
+  void save(){logState("folio reader chapter="+chapter+" page="+numbering());prefs.edit().putString("cid"+id(),chapters.optJSONArray(chapter).optString(0)).putInt("pos"+id(),position()).putString("note"+id(),chapters.optJSONArray(chapter).optString(1)+"   ·   "+numbering()).putLong("read_at"+id(),System.currentTimeMillis()).apply();}
    void revealSpeech(int offset){if(layout==null||starts.isEmpty())return;int line=layout.getLineForOffset(Math.min(body.length(),offset));int j=Collections.binarySearch(starts,line);int target=(j<0?-j-2:j)/cols*cols;if(target!=p){p=target;save();}invalidate();}
    void highlightSpeech(int start,int end){speechStart=start;speechEnd=end;invalidate();}
   void turn(int dir){stopNarration();if(starts.isEmpty())return;int n=p+dir*cols;if(n<0||n>=starts.size()){read(chapter+dir,dir<0?-1:0);return;}p=n;save();invalidate();}
   void drawLabel(Canvas c,TextPaint t,String text,int x,int y,int max){c.drawText(TextUtils.ellipsize(text,t,dp(max),TextUtils.TruncateAt.END).toString(),dp(x),dp(y),t);}
   protected void onDraw(Canvas c){
-   int fg=light?TEXT:0xfff3efe6,accent=light?RED:0xffe78270;c.drawColor(light?PAPER:0xff141311);if(starts.isEmpty())return;
+   int fg=TEXT,accent=RED;c.drawColor(PAPER);if(starts.isEmpty())return;
    TextPaint m=new TextPaint(Paint.ANTI_ALIAS_FLAG);m.setColor(fg);m.setTextSize(dp(24));
-   drawLabel(c,m,"←　"+book.optString(1),124,110,510);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,"我的书架",1796,110,200);
+   drawLabel(c,m,"←　"+book.optString(1),124,110,510);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,readerTime,1796,110,200);
    c.drawRect(dp(124),dp(149),dp(1796),dp(151),m);c.drawRect(dp(124),dp(153),dp(1796),dp(155),m);c.drawRect(dp(88),dp(988),dp(1832),dp(990),m);
-    m.setTextAlign(Paint.Align.LEFT);m.setColor(light?MUTED:0xffb0a99c);String speech=speechStatus();drawLabel(c,m,speech.isEmpty()?"左右键 翻页　 上下键 换章　 OK 阅读设置　 设置键 开始听书":speech+"　 /　 设置键 播放·暂停　 OK 阅读设置",88,1035,1340);
+    m.setTextAlign(Paint.Align.LEFT);m.setColor(MUTED);String speech=speechStatus();drawLabel(c,m,speech.isEmpty()?"左右键 翻页　 上下键 换章　 OK / 菜单键 阅读设置":speech+"　 /　 OK 暂停·继续　 菜单键 阅读设置",88,1035,1340);
    m.setColor(accent);m.setTextAlign(Paint.Align.RIGHT);drawLabel(c,m,numbering(),1832,1035,410);
    m.setTextAlign(Paint.Align.CENTER);m.setTypeface(song);drawLabel(c,m,"━━　"+(id().equals("demo")?"第 "+two(chapter+1)+" 章　/　"+shortChapter(chapters.optJSONArray(chapter).optString(1)):title),960,110,628);
    m.setColor(fg);m.setTextAlign(Paint.Align.LEFT);m.setTextSize(dp(54));

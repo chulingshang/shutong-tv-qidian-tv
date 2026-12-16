@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN" data-shutong-theme="__THEME_MODE__">
+<head>
+<meta charset="utf-8">
+<title>ShuTong theme fixture</title>
+<style id="site-original">
+html, body { margin: 0; background: #fff; color: #333; font: 16px/1.6 sans-serif; }
+a { color: #0056a2; text-decoration: none; }
+.wrap { background: #fff; color: #333; }
+.header { background: #fff; border-bottom: 1px solid #e5e5e5; }
+.header .logo a { display: block; width: 220px; height: 46px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='46'%3E%3Crect width='220' height='46' fill='%23bf2c24'/%3E%3Ctext x='12' y='30' fill='white' font-size='22'%3E%E8%B5%B7%E7%82%B9%E4%B9%A6%E5%9F%8E%3C/text%3E%3C/svg%3E") no-repeat; }
+.footer { background: #fafafa; color: #666; padding: 12px; }
+.book-detail-wrap, .book-information, .book-info, .book-content-wrap, .volume-wrap, .volume { background: #fff; color: #333; }
+.book-img { width: 180px; height: 240px; background: #f5f5f5; }
+.book-img img { display: block; width: 180px; height: 240px; }
+.book-info { padding: 16px; }
+.book-info h1 { color: #222; margin: 0 0 8px; }
+.book-info .author, .book-info .intro, .book-intro, .book-intro p { color: #666; }
+.book-info .tag span { display: inline-block; padding: 2px 6px; background: #eef5ff; color: #2b6cb0; }
+.volume h3 { color: #222; }
+.volume li a { color: #333; }
+.read-content { background: #fff; color: #333; padding: 12px; }
+.read-content p { color: #333; }
+.book-img-text { background: #fff; padding: 0; margin: 0; list-style: none; }
+.book-img-text li { background: #fff; color: #333; padding: 8px; }
+.book-img-box img { width: 72px; height: 96px; }
+.book-mid-info { background: #fff; color: #333; }
+.book-mid-info h2 a { color: #222; }
+.book-mid-info p.author { color: #666; }
+.book-mid-info p.intro { color: #666; }
+.book-mid-info p.update { color: #999; }
+.login-wrap { width: 420px; margin: 16px 0; background: #fff; border: 1px solid #e6e6e6; color: #333; }
+.login-box { background: #fff; padding: 16px; }
+.login-tab { list-style: none; padding: 0; }
+.login-tab li.act { color: #bf2c24; font-weight: bold; }
+.login-box label { color: #333; }
+.login-box input[type="text"], .login-box input[type="password"], .login-box select, .login-box textarea { background: #fff; color: #333; border: 1px solid #ddd; padding: 6px; }
+.red-btn { display: inline-block; background: #bf2c24; color: #fff; border: 1px solid #bf2c24; padding: 6px 18px; }
+.red-btn span { color: #fff; }
+.ui-checkbox { display: inline-block; width: 20px; height: 20px; background-color: #fff; color: #bfbfbf; border: 4px solid transparent; vertical-align: middle; }
+button { background: #f0f0f0; color: #222; border: 1px solid #aaa; padding: 4px 10px; }
+.qr-code { width: 160px; background: #fff; color: #333; padding: 8px; }
+.qr-code p { color: #333; margin: 4px 0 0; }
+.qr-code img { width: 120px; height: 120px; display: block; }
+.unknown-white-card { margin: 16px 0; background: #fff; color: #333; padding: 12px; }
+.css-cover { width: 120px; height: 160px; background-color: #fff; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E%3Crect width='120' height='160' fill='%232a4a78'/%3E%3Ccircle cx='60' cy='70' r='30' fill='%23f2c14e'/%3E%3C/svg%3E"); background-size: cover; }
+.css-banner { margin: 16px 0; padding: 12px; color: #333; background-color: #fff; background-image: linear-gradient(90deg, #ffe8d6, #d9efff); }
+.modal-box { margin: 16px 0; background: #fff; color: #333; padding: 12px; }
+</style>
+<style id="shutong-page-theme">__THEME_CSS__</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header"><div class="logo"><a id="logo" href="#"></a></div></div>
+
+  <div class="book-detail-wrap">
+    <div class="book-information">
+      <div class="book-img"><img id="cover-img" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='240'%3E%3Crect width='180' height='240' fill='%23202030'/%3E%3Ccircle cx='90' cy='90' r='45' fill='%23e8a33d'/%3E%3C/svg%3E" alt="封面"></div>
+      <div class="css-cover" id="css-cover"></div>
+      <div class="book-info" id="book-info">
+        <h1 id="book-title">请勿高考时渡劫</h1>
+        <p class="author" id="book-author">作者：最白的乌鸦</p>
+        <p class="intro" id="book-intro">简介：妖魔古怪与修士藏在现代社会，这是一段必须在夜间清晰可读的作品简介。</p>
+        <p class="tag"><span id="tag-chip">玄幻</span><span>都市</span></p>
+        <div class="book-intro" id="book-intro-div"><p id="book-intro-p">另一段作品简介文字，不能被涂黑。</p></div>
+      </div>
+    </div>
+    <div class="book-content-wrap"><div class="volume-wrap"><div class="volume">
+      <h3 id="volume-title">第一卷 免费章节</h3>
+      <ul><li><a id="catalog-link" href="#">第一章 欢迎收藏</a></li></ul>
+    </div></div></div>
+    <div class="read-content" id="read-content">
+      <p id="reader-p">正文段落文字，应当清晰可读。</p><span id="reader-span">正文中的行内文字。</span>
+    </div>
+    <div class="unknown-white-card" id="unknown-inner"><div id="unknown-inner-copy">详情外层里的未覆盖卡片文字</div></div>
+  </div>
+
+  <ul class="book-img-text">
+    <li>
+      <div class="book-img-box"><img id="list-cover" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='96'%3E%3Crect width='72' height='96' fill='%23335c8a'/%3E%3C/svg%3E" alt="列表封面"></div>
+      <div class="book-mid-info">
+        <h2><a id="list-title" href="#">列表书名</a></h2>
+        <p class="author"><a class="name" id="list-author" href="#">列表作者</a></p>
+        <p class="intro" id="list-intro">榜单简介文字，不能被涂黑。</p>
+        <p class="update" id="list-update">最新更新：第一章</p>
+      </div>
+    </li>
+  </ul>
+
+  <div class="login-wrap" id="login-wrap">
+    <div class="login-box">
+      <ul class="login-tab"><li class="act" id="login-tab">账号登录</li></ul>
+      <label for="user">账号</label><input id="user" type="text" placeholder="手机号/邮箱/用户名">
+      <input id="password" type="password" placeholder="密码">
+      <label><input id="remember" type="checkbox"><span>自动登录</span></label>
+      <span class="ui-checkbox" id="custom-checkbox"></span><label for="agree">同意协议</label>
+      <a class="red-btn go-login btnLogin login-button" id="login-btn" href="#"><span id="login-btn-text">登录</span></a>
+      <button id="plain-button" type="button">普通按钮</button>
+      <select id="select"><option>+86</option></select><textarea id="textarea"></textarea>
+      <div class="qr-code" id="qr-wrap">
+        <img id="qr-img" alt="二维码" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='120' height='120' fill='white'/%3E%3Crect x='12' y='12' width='36' height='36' fill='black'/%3E%3Crect x='72' y='72' width='36' height='36' fill='black'/%3E%3C/svg%3E">
+        <p id="qr-text">扫码登录</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="unknown-white-card" id="unknown-card"><div id="unknown-copy">站点未覆盖的卡片文字</div></div>
+  <div class="footer" id="footer"><p id="footer-text">版权所有</p></div>
+</div>
+<div class="css-banner" id="css-banner">横幅文字</div>
+<div class="modal-box" id="modal"><p id="modal-text">弹窗内容</p></div>
+<pre id="theme-result"></pre>
+<script>
+(function () {
+  var ids = ['body','logo','cover-img','css-cover','book-info','book-title','book-author','book-intro','book-intro-div','book-intro-p','tag-chip','volume-title','catalog-link','read-content','reader-p','reader-span','unknown-inner','unknown-inner-copy','list-cover','list-title','list-author','list-intro','list-update','login-wrap','login-tab','user','password','remember','custom-checkbox','login-btn','login-btn-text','plain-button','select','textarea','qr-wrap','qr-img','qr-text','unknown-card','unknown-copy','footer','footer-text','css-banner','modal','modal-text'];
+  var out = {};
+  for (var i = 0; i < ids.length; i++) {
+    var id = ids[i];
+    var el = id === 'body' ? document.body : document.getElementById(id);
+    var s = getComputedStyle(el);
+    out[id] = {
+      color: s.color,
+      backgroundColor: s.backgroundColor,
+      backgroundImage: s.backgroundImage,
+      filter: s.filter,
+      mixBlendMode: s.mixBlendMode,
+      accentColor: s.accentColor
+    };
+  }
+  document.getElementById('theme-result').textContent = JSON.stringify(out);
+})();
+</script>
+</body>
+</html>

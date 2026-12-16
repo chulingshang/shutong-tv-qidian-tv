@@ -1,27 +1,27 @@
  static final String CLOUD="起点书架", LOCAL="我的书架";
  String shelfNotice="";
  void localShelf(String notice){
-  resetView();books=shelf;section=LOCAL;listUrl="";selected=0;shelfNotice=notice;results();
+  resetView();books=sortedShelf();section=LOCAL;listUrl="";selected=0;shelfNotice=notice;results();
   logState("shelf local count="+books.length());
  }
  void showShelf(){
   if(loading||website)return;
   dismissPanel();localShelf("");
   int ticket=++serial;loading=true;logState("shelf start");
-  busy=label("正在读取起点书架…　返回查看本机书架",20,RED);busy.setGravity(Gravity.CENTER);busy.setBackgroundColor(PAPER);busy.setClickable(true);root.addView(busy,-1,-1);
+   showBusy("正在读取起点书架…　返回查看本机书架");
   class Sync implements WebExtension.MessageDelegate, GeckoSession.NavigationDelegate, GeckoSession.ProgressDelegate {
    final JSONArray list=new JSONArray(); final Set<String> ids=new HashSet<>(); int pages,redirects;
-   String landing="init";
+    String landing="init";boolean loginPage;
    boolean live(){return serial==ticket&&loading;}
    void finishShelf(String state){
     if(!live())return;
     stop();logState("shelf status="+state+" pages="+pages+" count="+list.length());
     if(state.equals("verify")||state.equals("login")){
-     accountState=state.equals("login")?"no":"verify";
+      observeAccount(state.equals("login")?"no":"verify");
      localShelf(state.equals("login")?"请在菜单登录起点":"请在菜单完成官网验证");return;
     }
-    if(list.length()==0&&!state.equals("empty")){localShelf("起点书架未加载，请重试");return;}
-    accountState="yes";resetView();books=list;section=CLOUD;listUrl="";selected=0;
+     if(list.length()==0&&!state.equals("empty")){observeAccount("unknown");localShelf("起点书架未加载，请重试");return;}
+     observeAccount("yes");resetView();cloudOriginal=list;books=cloudDisplay();section=CLOUD;listUrl="";selected=0;
     shelfNotice=state.equals("done")||state.equals("empty")?"":"仅加载部分书籍";results();
    }
    public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,LoadRequest r){
@@ -30,14 +30,14 @@
     logState("shelf route="+stage);
     if(stage.equals("bookcase"))return GeckoResult.allow();
     if((stage.equals("handoff")||stage.equals("passport"))&&++redirects<=6)return GeckoResult.allow();
-    h.post(()->finishShelf(stage.equals("verification")?"verify":redirects>6?"login":"redirect"));
+     h.post(()->finishShelf(stage.equals("verification")?"verify":"redirect"));
     return GeckoResult.deny();
    }
    public void onLocationChange(GeckoSession s,String url,List<GeckoSession.PermissionDelegate.ContentPermission> perms,Boolean gesture){
-    if(!live())return;landing=LoginRoute.shelf(url)?"bookcase":LoginRoute.classify(url);logState("shelf landing="+landing);
+     if(!live())return;landing=LoginRoute.shelf(url)?"bookcase":LoginRoute.classify(url);loginPage=LoginRoute.loginPage(url);logState("shelf landing="+landing);
    }
    public void onPageStop(GeckoSession s,boolean ok){if(!live())return;logState("shelf loaded="+ok);
-    if(ok&&landing.equals("passport"))h.postDelayed(()->{if(live()&&landing.equals("passport"))finishShelf("login");},5500);
+     if(ok&&landing.equals("passport"))h.postDelayed(()->{if(live()&&landing.equals("passport"))finishShelf(loginPage?"login":"unknown");},5500);
    }
    public GeckoResult<Object> onMessage(String app,Object message,WebExtension.MessageSender sender){
     if(!live()||!sender.isTopLevel()||!LoginRoute.shelf(sender.url)||!(message instanceof JSONObject))return null;
@@ -55,7 +55,6 @@
      }catch(JSONException e){h.post(()->finishShelf("invalid"));return null;}
      if(old==list.length()||list.length()>=5000||++pages>100){h.post(()->finishShelf("partial"));return null;}
      if(state.equals("page")){
-      busy.setText("已读取 "+list.length()+" 本，正在读取下一页…　返回取消");
       return GeckoResult.fromValue((Object)"next");
      }
     }
@@ -69,5 +68,5 @@
    }catch(RuntimeException e){finishShelf("failed");}}
   }
   Sync sync=new Sync();h.postDelayed(()->sync.finishShelf("timeout"),45000);
-  try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(sync::ready,e->sync.finishShelf("failed"));}catch(RuntimeException|LinkageError e){sync.finishShelf("failed");}
+   try{ensureRuntime();runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(sync::ready,e->sync.finishShelf("failed"));}catch(RuntimeException|LinkageError e){sync.finishShelf("failed");}
  }

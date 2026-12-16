@@ -1,12 +1,15 @@
  static GeckoRuntime runtime;
  GeckoSession session;
+ // A single default Gecko profile retains the site's own login cookies across sessions.
+ void ensureRuntime(){if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());}
+ void showBusy(String message){hideBusy();LoadingIndicator indicator=new LoadingIndicator(this,unit);indicator.setTheme(isNightTheme());busy=indicator;root.addView(busy,-1,-1);}
  void closePage(){if(web!=null){root.removeView(web);web.releaseSession();web=null;}if(session!=null&&session.isOpen())session.close();session=null;}
   void stop(){hideBusy();serial++;loading=website=authPage=false;closePage();if(panel!=null){panel.setVisibility(View.VISIBLE);if(!panel.hasFocus())panel.requestFocus();}else if(current!=null){current.setVisibility(View.VISIBLE);current.requestFocus();}}
  void logState(String msg){android.util.Log.i("ShuTongA",msg);}
  void load(String path,String kind,String bid,Done done){
   if(loading||website)return;
    dismissPanel();int ticket=++serial;loading=true;String url=BASE+path;logState(kind+" start");
-  busy=label("正在读取起点公开页…  返回可取消",24,MINT);busy.setGravity(Gravity.CENTER);busy.setBackgroundColor(BG);busy.setClickable(true);root.addView(busy,-1,-1);
+   showBusy("正在读取起点公开页…　返回可取消");
   class Page implements WebExtension.MessageDelegate, GeckoSession.NavigationDelegate, GeckoSession.ProgressDelegate {
    boolean live(){return serial==ticket&&loading;}
    void fail(String why){if(!live())return;logState(kind+" "+why);stop();toast("独立内核加载失败："+why);}
@@ -31,11 +34,11 @@
    void ready(WebExtension ext){if(!live())return;try{
     session=new GeckoSession();session.getSettings().setViewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);session.getSettings().setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP);
     session.setNavigationDelegate(this);session.setProgressDelegate(this);session.getWebExtensionController().setMessageDelegate(ext,this,"shutong");
-    web=new GeckoView(Main.this);root.addView(web,0,new FrameLayout.LayoutParams(-1,-1));web.setFocusable(false);session.open(runtime);web.setSession(session);session.loadUri(url);
+     web=new GeckoView(Main.this);web.setBackgroundColor(PAPER);root.addView(web,0,new FrameLayout.LayoutParams(-1,-1));web.setFocusable(false);session.open(runtime);applyWebTheme(session);web.setSession(session);session.loadUri(url);
     h.postDelayed(()->reveal("timeout"),30000);
    }catch(RuntimeException e){fail(e.getClass().getSimpleName());}}
   }
   Page page=new Page();h.postDelayed(()->{if(session==null)page.fail("初始化超时");},20000);
-  try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(page::ready,e->page.fail(e.getClass().getSimpleName()));}catch(RuntimeException|LinkageError e){page.fail(e.getClass().getSimpleName());}
+   try{ensureRuntime();runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(page::ready,e->page.fail(e.getClass().getSimpleName()));}catch(RuntimeException|LinkageError e){page.fail(e.getClass().getSimpleName());}
  }
- public void onDestroy(){serial++;h.removeCallbacksAndMessages(null);closePage();super.onDestroy();}
+  public void onDestroy(){serial++;hideBusy();h.removeCallbacksAndMessages(null);closePage();super.onDestroy();}

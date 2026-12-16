@@ -1,4 +1,4 @@
- static final int RED=0xffb5222b,PAPER=0xfff5f2eb,TEXT=0xff151412,MUTED=0xff57534e,EDGE=0xff857e72;
+ int RED=0xffb5222b,PAPER=0xfff5f2eb,TEXT=0xff151412,MUTED=0xff57534e,EDGE=0xff857e72,SURFACE=0xffece7db,SELECTION=0xfff3e3dc,PRIMARY_TEXT=0xfffcfbf8;
  Typeface song; Bitmap coast;
  int dp(int n){return Math.round(n*unit/1.5f);}
  String two(int i){return String.format(Locale.US,"%02d",i);}
@@ -11,15 +11,15 @@
  void para(FrameLayout box,String s,int x,int y,int w,int count,int step){TextView t=txt(box,s,x,y,w,count*step,30,TEXT,true);t.setSingleLine(false);t.setMaxLines(count);t.setLineSpacing(dp(step)-t.getPaint().getFontSpacing(),1f);t.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);}
  void rule(FrameLayout f,int x,int y,int w,int h,int color){at(f,new View(this),x,y,w,h).setBackgroundColor(color);}
  void art(FrameLayout f,int x,int y,int w,int h){ImageView v=at(f,new ImageView(this),x,y,w,h);v.setScaleType(ImageView.ScaleType.FIT_XY);v.setImageBitmap(coast);}
- GradientDrawable ink(int fill,int border,int weight){GradientDrawable d=new GradientDrawable();d.setColor(fill);if(weight>0)d.setStroke(dp(weight),border);return d;}
- StateListDrawable highlight(int fill,int border,int weight){StateListDrawable d=new StateListDrawable();for(int state:new int[]{android.R.attr.state_focused,android.R.attr.state_selected,android.R.attr.state_pressed})d.addState(new int[]{state},ink(fill==RED?0xff991b20:0x12b5222b,fill==RED?TEXT:RED,4));d.addState(new int[]{},ink(fill,border,weight));return d;}
+ GradientDrawable ink(int fill,int border,int weight){GradientDrawable d=new GradientDrawable();d.setColor(fill);if(weight>0)d.setStroke(dp(weight),border);themeInks.put(d,new int[]{fill,border,weight});return d;}
+ StateListDrawable highlight(int fill,int border,int weight){StateListDrawable d=new StateListDrawable();for(int state:new int[]{android.R.attr.state_focused,android.R.attr.state_selected,android.R.attr.state_pressed})d.addState(new int[]{state},ink(fill==RED?theme.pressed:theme.focus,fill==RED?TEXT:RED,4));d.addState(new int[]{},ink(fill,border,weight));return d;}
  <T extends View>T tap(T v,Runnable action){v.setFocusable(true);v.setOnClickListener(k->action.run());v.setBackground(highlight(0,0,0));return v;}
- TextView button(FrameLayout f,String title,int x,int y,boolean primary,Runnable action){TextView b=tap(txt(f,title,x,y,207,72,30,primary?0xfffcfbf8:TEXT,false),action);b.setGravity(Gravity.CENTER);b.setTypeface(Typeface.DEFAULT_BOLD);b.setBackground(highlight(primary?RED:0,TEXT,primary?0:1));return b;}
+ TextView button(FrameLayout f,String title,int x,int y,boolean primary,Runnable action){TextView b=tap(txt(f,title,x,y,207,72,30,primary?PRIMARY_TEXT:TEXT,false),action);b.setGravity(Gravity.CENTER);b.setTypeface(Typeface.DEFAULT_BOLD);b.setBackground(highlight(primary?RED:0,TEXT,primary?0:1));return b;}
  void resetView(){reader=null;detail=toc=false;}
  JSONArray demo(){return new JSONArray().put("demo").put("山海邮局").put("书童 · 离线样章");}
  FrameLayout sheet(int tab,String code,String hint){
   FrameLayout f=new FrameLayout(this);f.setBackgroundColor(PAPER);
-  TextView mark=txt(f,"书",88,54,56,56,39,PAPER,true);mark.setGravity(Gravity.CENTER);mark.setBackgroundColor(RED);
+ TextView mark=txt(f,"书",88,54,56,56,39,PRIMARY_TEXT,true);mark.setGravity(Gravity.CENTER);mark.setBackgroundColor(RED);
   txt(f,"书童",160,46,115,72,39,TEXT,true);
   String[] titles={"书城","我的书架","排行榜"};int[] starts={346,473,660},width={61,121,92};
   for(int j=0;j<3;j++){final int q=j;TextView nav=tap(txt(f,titles[j],starts[j]-10,42,width[j]+20,74,30,tab==j?RED:TEXT,false),()->{if(q==0)home();else if(q==1)showShelf();else if(onRanks())chooseRank();else loadRank("yuepiao",1);});nav.setGravity(Gravity.CENTER);if(j==tab){nav.setTypeface(Typeface.DEFAULT_BOLD);rule(f,starts[j],120,width[j],5,RED);}}
@@ -29,7 +29,7 @@
  }
  void tick(FrameLayout f,String t,int x,int y,int w){rule(f,x,y+22,44,4,RED);txt(f,t,x+53,y,w-53,46,24,RED,true);}
  void jacket(FrameLayout f,JSONArray b,int x,int y,int w,int h){
-  FrameLayout a=at(f,new FrameLayout(this),x,y,w,h);a.setBackgroundColor(0xffece7db);String key=b.optString(0);
+  FrameLayout a=at(f,new FrameLayout(this),x,y,w,h);a.setBackgroundColor(SURFACE);String key=b.optString(0);
   if(key.equals("demo")){boolean big=w>400;rule(a,0,0,14,h,TEXT);txt(a,"山海邮局",54,42,w-60,big?104:58,big?76:39,TEXT,true).setLetterSpacing(.10f);art(a,14,big?243:137,w-14,big?248:204);txt(a,big?"书童　·　短篇小说":"书童　原创样章",54,h-85,w-60,50,24,MUTED,false);return;}
   TextView title=txt(a,b.optString(1),6,0,w-12,h,w>300?36:21,TEXT,true);title.setGravity(Gravity.CENTER);title.setSingleLine(false);title.setMaxLines(4);
   ImageView im=at(a,new ImageView(this),0,0,w,h);im.setScaleType(ImageView.ScaleType.CENTER_CROP);im.setTag(key);
@@ -41,7 +41,7 @@
   if(song==null){try{song=Typeface.createFromAsset(getAssets(),"folio.ttf");}catch(RuntimeException e){song=Typeface.SERIF;logState("font fallback");}coast=image("coast.png");}
   resetView();section=listUrl="";book=null;
   FrameLayout f=sheet(0,"01　/　书城","方向键　选择　　 OK　打开　　 返回　上一级　　 菜单　搜索与账号");
-  JSONArray recent=shelf.length()==0?demo():shelf.optJSONArray(0);String key=recent.optString(0);boolean saved=prefs.contains("cid"+key);
+  JSONArray recentFirst=sortedBooks(shelf,true);JSONArray recent=recentFirst.length()==0?demo():recentFirst.optJSONArray(0);String key=recent.optString(0);boolean saved=prefs.contains("cid"+key);
   String note=saved?note(recent).split("   ·   ")[0]:"";
   if(saved&&key.equals("demo"))note="第 "+two(savedDemo())+" 章";
   tick(f,saved?"最近阅读　 /　 "+note:"精选试读",88,201,810);
@@ -88,8 +88,10 @@
   txt(f,title,88,180,titleWidth+12,113,76,TEXT,true);
   int tx=titleWidth+120;tick(f,own?two(count)+"  本":rank?genreName+"　 /　 第 "+rankPage+" 页　 /　 "+books.length()+" 本":toc?book.optString(1):count+" 本",tx,242,Math.min(800,1810-tx));
   if(own){
-   txt(f,shelfNotice.isEmpty()?(cloud?"来自起点账号　/　只读":"按最近阅读排序"):shelfNotice,tx+205,236,640,51,24,MUTED,false);
+   txt(f,shelfNotice.isEmpty()?(cloud?(shelfSortRecent()?"最近阅读　/　只读":"官网顺序　/　只读"):shelfSortRecent()?"按最近阅读排序":"按加入书架排序"):shelfNotice,tx+205,236,cloud?460:640,51,24,MUTED,false);
+   if(cloud)button(f,shelfSortRecent()?"官网顺序":"阅读顺序",1135,211,false,()->{toggleShelfSort();books=cloudDisplay();selected=0;results();});
    if(cloud)button(f,"本机书架",1380,211,false,()->localShelf(""));
+     if(!cloud)button(f,shelfSortRecent()?"加入顺序":"阅读顺序",1380,211,false,()->{toggleShelfSort();localShelf("");});
    button(f,cloud?"刷新":"起点书架",1625,211,false,this::showShelf);
   }
   if(rank)tap(txt(f,"榜单与分类　→",1580,227,252,62,24,RED,false),this::chooseRank).setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);

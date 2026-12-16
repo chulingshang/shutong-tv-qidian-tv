@@ -8,14 +8,18 @@
      const style=getComputedStyle(e);
      return style.visibility==='visible'&&style.opacity!=='0'&&Array.from(e.getClientRects()).some(r=>r.width>1&&r.height>1&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight);
    });
-   let account='unknown';
-   for(const wait of [0,900,1800,2600]){
+    let account='unknown', signedOutSamples=0, signedIn=false;
+    for(const wait of [0,900,1800,2600,4000]){
      if(wait)await new Promise(r=>setTimeout(r,wait));
      if(visible('iframe[src*=captcha]')||/安全验证|访问被拒绝|请求已中断|403 Forbidden/.test(document.title)){account='verify';break;}
      const inside=visible('#user-name,#userName,.sign-in .user-name,.sign-in a[href*="my.qidian.com"],.user-info a[href*="my.qidian.com"],#login-out,#logout,.login-in .nickname,a[href*="/logout"]');
-     const outside=visible('#login-btn,.sign-out a.login,.sign-out #login-btn,a[href*="passport.qidian.com/login"],.login-btn');
-     account=inside===outside?'unknown':inside?'yes':'no';
-     if(account==='yes'&&wait)break;
+      const outside=visible('#login-btn,.sign-out a.login,.sign-out #login-btn,a[href*="passport.qidian.com/login"]');
+      // A login link can render before the asynchronous user menu. Give it time
+      // to settle, and never retract positive evidence within this same probe.
+      if(inside&&!outside)signedIn=true;
+      signedOutSamples=outside&&!inside?signedOutSamples+1:0;
+      account=signedIn?'yes':signedOutSamples>=3?'no':'unknown';
+      if(account==='yes'&&wait)break;
    }
    return browser.runtime.sendNativeMessage('shutong',{account});
  }

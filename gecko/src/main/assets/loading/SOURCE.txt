@@ -1,0 +1,9 @@
+The loading mark is extracted from the exact user-supplied image.
+Source normalized SHA-256: 9624986659572d0073d6c16efed3e5fe6cbb05001b44f59281433d2b4ef78f68
+Source received: WebP, RGB, 400 x 400, exactly one frame (Pillow is_animated=False).
+No original GIF or additional source frames were available under the source hash.
+The black matte was removed using max(R,G,B) as alpha, then the non-black
+104 x 104 crop at source bounds (148,148)-(252,252) was saved as user-mark.png.
+This preserves the supplied green contour. LoadingIndicator adds rotation and
+gentle shape breathing; it does not claim to recreate unavailable GIF frames.
+PNG and Canvas drawing work on Android 5.1/API 22 without animated WebP support.

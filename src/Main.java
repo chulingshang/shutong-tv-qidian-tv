@@ -65,7 +65,27 @@ public class Main extends Activity {
   load("/book/"+id()+"/","toc",id(),v->{JSONArray x=(JSONArray)v;book=new JSONArray().put(id()).put(x.optString(0,b.optString(1))).put(x.optString(1)).put(b.optString(3));chapters=x.optJSONArray(2);details();});}
  int saved(){String last=prefs.getString("cid"+id(),"");for(int i=0;i<chapters.length();i++)if(chapters.optJSONArray(i).optString(0).equals(last))return i;return 0;}
  boolean has(){for(int i=0;i<shelf.length();i++)if(id().equals(shelf.optJSONArray(i).optString(0)))return true;return false;}
- void store(boolean add){JSONArray s=new JSONArray();if(add)s.put(book);for(int i=0;i<shelf.length();i++)if(!id().equals(shelf.optJSONArray(i).optString(0)))s.put(shelf.optJSONArray(i));shelf=s;prefs.edit().putString("shelf",s.toString()).apply();}
+  void store(boolean add){boolean fresh=add&&!has();if(add&&!fresh)return;JSONArray s=new JSONArray();if(add)s.put(book);for(int i=0;i<shelf.length();i++)if(!id().equals(shelf.optJSONArray(i).optString(0)))s.put(shelf.optJSONArray(i));shelf=s;SharedPreferences.Editor ed=prefs.edit().putString("shelf",s.toString());if(fresh)ed.putLong("added_at"+id(),System.currentTimeMillis());ed.apply();}
+  long readAt(String bid){return prefs.getLong("read_at"+bid,0L);}
+  long addedAt(String bid){return prefs.getLong("added_at"+bid,0L);}
+  boolean shelfProgress(String bid){return prefs.contains("cid"+bid)||prefs.contains("pos"+bid)||prefs.contains("note"+bid);}
+  boolean shelfSortRecent(){return ShelfSort.recent(prefs.getString("shelf_sort",ShelfSort.RECENT));}
+  void toggleShelfSort(){prefs.edit().putString("shelf_sort",shelfSortRecent()?ShelfSort.ADDED:ShelfSort.RECENT).apply();logState("shelf sort="+(shelfSortRecent()?ShelfSort.RECENT:ShelfSort.ADDED));}
+  JSONArray sortedShelf(){return sortedBooks(shelf,shelfSortRecent());}
+  JSONArray cloudOriginal=new JSONArray();
+  JSONArray cloudDisplay(){return shelfSortRecent()?sortedBooks(cloudOriginal,true):cloudOriginal;}
+  JSONArray sortedBooks(JSONArray src,boolean recent){
+   if(src==null)return new JSONArray();
+   if(src.length()<2)return src;
+   List<ShelfSort.Item> items=new ArrayList<ShelfSort.Item>();
+   for(int i=0;i<src.length();i++){JSONArray b=src.optJSONArray(i);if(b==null)continue;String bid=b.optString(0);items.add(new ShelfSort.Item(bid,readAt(bid),addedAt(bid),shelfProgress(bid)));}
+   List<ShelfSort.Item> out=ShelfSort.sort(items,recent);
+   Map<String,Deque<JSONArray>> pool=new HashMap<String,Deque<JSONArray>>();
+   for(int i=0;i<src.length();i++){JSONArray b=src.optJSONArray(i);if(b==null)continue;String bid=b.optString(0);Deque<JSONArray> q=pool.get(bid);if(q==null){q=new ArrayDeque<JSONArray>();pool.put(bid,q);}q.add(b);}
+   JSONArray res=new JSONArray();
+   for(int i=0;i<out.size();i++){Deque<JSONArray> q=pool.get(out.get(i).id);JSONArray b=(q==null||q.isEmpty())?null:q.poll();if(b!=null)res.put(b);}
+   return res;
+  }
  boolean detail,toc;
  void details(){detail=true;toc=false;reader=null;int i=saved();String[][] ops={{prefs.contains("cid"+id())?"继续阅读":"开始试读",note(book)},{"章节目录",chapters.length()+" 条 · 标注锁定章节"},{has()?"移出书架":"加入书架","保留本地阅读进度"}};
   grid(book.optString(1),book.optString(2)+"    ·    返回上一级",3,3,0,j->ops[j],j->{if(j==0)read(i,prefs.getInt("pos"+id(),0));else if(j==1)contents(i);else{store(!has());details();}});
@@ -76,7 +96,7 @@ public class Main extends Activity {
   load("/chapter/"+id()+"/"+c.optString(0)+"/","read",id(),v->display(i,offset,(String)v));}
  void display(int i,int pos,String body){toc=false;chapter=i;store(true);reader=new Reader(body,pos);show(reader);}
  void menu(){String[] items={"章节目录","字号 +","字号 −",reader.cols==1?"双栏阅读":"单栏阅读","切换纸色","返回书架"};new AlertDialog.Builder(this).setItems(items,(d,i)->{if(i==0){contents(chapter);return;}if(i==5){detail=toc=false;home();return;}if(i==4){reader.light=!reader.light;reader.invalidate();}else{int pos=reader.position();if(i==3)reader.cols=3-reader.cols;else reader.size=Math.max(20,Math.min(52,reader.size+(i==1?2:-2)));reader.layoutText(pos);}prefs.edit().putInt("cols",reader.cols).putInt("size",reader.size).putBoolean("light",reader.light).apply();}).show();}
- public void onBackPressed(){if(loading||website){stop();return;}if(toc){toc=false;if(reader!=null)show(reader);else details();return;}if(reader!=null){details();return;}if(detail){detail=false;if(section.equals("我的书架")){books=shelf;if(shelf.length()==0){home();return;}}if(section.length()>0)results();else home();return;}if(section.length()>0)home();else finish();}
+ public void onBackPressed(){if(loading||website){stop();return;}if(toc){toc=false;if(reader!=null)show(reader);else details();return;}if(reader!=null){details();return;}if(detail){detail=false;if(section.equals("我的书架")){books=sortedShelf();if(shelf.length()==0){home();return;}}else if(section.equals("起点书架"))books=cloudDisplay();if(section.equals("我的书架")||section.equals("起点书架")){for(int i=0;i<books.length();i++)if(id().equals(books.optJSONArray(i).optString(0))){selected=i;break;}}if(section.length()>0)results();else home();return;}if(section.length()>0)home();else finish();}
  public boolean dispatchKeyEvent(KeyEvent e){int k=e.getKeyCode();if(reader!=null&&!toc&&!website&&!loading&&(k==23||k==66||k==82)){if(e.getAction()==0&&e.getRepeatCount()==0)menu();return true;}if(loading&&(k>=19&&k<=23||k==66||k==82||k==92||k==93))return true;if(website&&(k==82||k==93)){if(e.getAction()==0&&e.getRepeatCount()==0){retry.run();}return true;}return super.dispatchKeyEvent(e);}
  public boolean onKeyDown(int k,KeyEvent e){if(website&&(k==KEYCODE_MENU||k==KEYCODE_PAGE_DOWN)){retry.run();return true;}if(loading&&k!=KEYCODE_BACK)return true;
   if(!website&&reader!=null&&!toc&&k!=KEYCODE_BACK){if(e.getRepeatCount()>0)return true;switch(k){case KEYCODE_DPAD_LEFT:case KEYCODE_PAGE_UP:reader.turn(-1);break;case KEYCODE_DPAD_RIGHT:case KEYCODE_PAGE_DOWN:reader.turn(1);break;case KEYCODE_DPAD_UP:read(chapter-1,0);break;case KEYCODE_DPAD_DOWN:read(chapter+1,0);break;case KEYCODE_DPAD_CENTER:case KEYCODE_ENTER:case KEYCODE_MENU:menu();break;default:return super.onKeyDown(k,e);}return true;}return super.onKeyDown(k,e);}

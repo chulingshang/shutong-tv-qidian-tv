@@ -1,6 +1,11 @@
  boolean authPage;
  String accountState="";
- void login(){account(true,accountState.equals("yes"));}
+ void restoreAccountState(){if(accountState.isEmpty()&&!prefs.getString("account_confirmed","").isEmpty())accountState="unknown";}
+ void observeAccount(String state){
+  accountState=LoginRoute.mergeAccountState(accountState,state);
+  if(state.equals("yes")||state.equals("no"))prefs.edit().putString("account_confirmed",state).apply();
+ }
+ void login(){account(true,accountState.equals("yes")||prefs.getString("account_confirmed","").equals("yes"));}
  void verifyHome(){account(true,true);}
  void checkAccount(){account(false,false);}
  void account(boolean interactive,boolean site){
@@ -8,10 +13,10 @@
   if(section.equals(CLOUD)){localShelf("");desk(1,true);}
   boolean manage=site&&accountState.equals("yes");
   final int ticket=++serial;loading=true;
-  busy=label("正在连接起点官网…　返回可取消",20,RED);busy.setGravity(Gravity.CENTER);busy.setBackgroundColor(PAPER);root.addView(busy,-1,-1);
+  showBusy("正在连接起点官网…　返回可取消");
   class Auth implements WebExtension.MessageDelegate,GeckoSession.NavigationDelegate,GeckoSession.ProgressDelegate {
    boolean live(){return serial==ticket&&(loading||authPage);}
-   void finishAuth(String state){if(!live())return;stop();accountState=state;logState("account status="+state);desk(1,true);}
+    void finishAuth(String state){if(!live())return;stop();observeAccount(state);logState("account status="+accountState+" observed="+state);desk(1,true);}
    public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,LoadRequest r){
     if(!live())return GeckoResult.deny();
     String stage=LoginRoute.classify(r.uri);logState("account route="+stage);
@@ -43,5 +48,5 @@
    }catch(RuntimeException e){finishAuth("unknown");}}
   }
   Auth auth=new Auth();h.postDelayed(()->{if(loading)auth.finishAuth("unknown");},26000);
-  try{if(runtime==null)runtime=GeckoRuntime.create(getApplicationContext());runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(auth::ready,e->auth.finishAuth("unknown"));}catch(RuntimeException|LinkageError e){auth.finishAuth("unknown");}
+   try{ensureRuntime();runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/reader/","reader@shutong.local").accept(auth::ready,e->auth.finishAuth("unknown"));}catch(RuntimeException|LinkageError e){auth.finishAuth("unknown");}
  }

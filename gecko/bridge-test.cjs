@@ -1,5 +1,15 @@
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
 const src=fs.readFileSync(__dirname+'/src/main/assets/reader/extract.js','utf8');
+const bridge=fs.readFileSync(__dirname+'/bridge.js','utf8');
+async function accountProbe(samples){
+ let index=0,message;const rect={width:100,height:50,left:5,top:5,right:105,bottom:55};
+ await vm.runInNewContext(bridge,{innerWidth:1920,innerHeight:1080,location:{pathname:'/'},
+  document:{get title(){return samples[Math.min(index,samples.length-1)].title||''},querySelectorAll(s){
+   const sample=samples[Math.min(index,samples.length-1)],present=s.startsWith('iframe')?sample.challenge:s.includes('#user-name')?sample.inside:sample.outside;
+   return present?[{getClientRects:()=>[rect]}]:[];
+  }},getComputedStyle:()=>({visibility:'visible',opacity:'1'}),setTimeout:cb=>{index++;cb()},browser:{runtime:{sendNativeMessage:(n,m)=>{assert.equal(n,'shutong');message=m}}}});
+ assert.deepStrictEqual(Object.keys(message),['account']);return message.account;
+}
 async function rankNavigation(){
  const path='/rank/yuepiao/page1/';
  const anchor=(pathname,innerText,extra={})=>({hostname:'www.qidian.com',pathname,innerText,...extra});
@@ -26,10 +36,17 @@ await rankNavigation();
   const rect={width:100,height:50,left:5,top:5,right:105,bottom:55};
   function nodes(s){const iframe=s.startsWith('iframe');const show=iframe?challenge:s.includes('#user-name')?inside:outside;
    return show?[{hidden:iframe&&challenge==='hidden',getClientRects:()=>[iframe&&challenge==='offscreen'?{...rect,top:-80,bottom:-30}:rect]}]:[];}
-  let message;await vm.runInNewContext(src,{innerWidth:1920,innerHeight:1080,location:{pathname:'/'},document:{title,querySelectorAll:nodes},getComputedStyle:e=>({visibility:e.hidden?'hidden':'visible'}),setTimeout:r=>r(),browser:{runtime:{sendNativeMessage:(n,m)=>message=m}}});
+   let message;await vm.runInNewContext(bridge,{innerWidth:1920,innerHeight:1080,location:{pathname:'/'},document:{title,querySelectorAll:nodes},getComputedStyle:e=>({visibility:e.hidden?'hidden':'visible'}),setTimeout:r=>r(),browser:{runtime:{sendNativeMessage:(n,m)=>message=m}}});
  assert.deepStrictEqual(Object.keys(message),['account']);assert.equal(message.account,expected);
 }
-console.log('account states and message minimization OK');
+ console.log('account states and message minimization OK');
+ assert.equal(await accountProbe([{outside:1},{outside:1},{outside:1},{outside:1},{inside:1}]),'yes');
+ assert.equal(await accountProbe([{inside:1},{outside:1}]),'yes');
+ assert.equal(await accountProbe([{},{},{},{},{outside:1}]),'unknown');
+ assert.equal(await accountProbe([{outside:1},{outside:1},{},{outside:1},{outside:1}]),'unknown');
+ assert.equal(await accountProbe([{outside:1}]),'no');
+ assert.equal(await accountProbe([{inside:1},{title:'安全验证'}]),'verify');
+ console.log('delayed user menu, retained positive evidence and consecutive logout evidence OK');
 await test('/rank/','安全验证',null,['verify',null]);await test('/rank/','您的请求已中断',null,['blocked',null]);
 const link={innerText:'山海邮局',getAttribute:()=> '1234',pathname:'/chapter/1234/2/'};
 await test('/rank/','',{querySelector:s=>s.startsWith('.book-info-title')?link:null},['parsed',[['1234','山海邮局','','']]]);

@@ -1,1 +1,0 @@
-const p=(await taskSpace(7)).page('p1');console.log(await p.evaluate(()=>{let a=[...document.querySelectorAll('a[href*="/chapter/"]')];return [0,1,2,150,300].map(i=>[a[i].outerHTML.slice(0,300),a[i].parentElement.outerHTML.slice(0,350),a[i].parentElement.parentElement.className])}));

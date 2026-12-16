@@ -6,6 +6,8 @@ gecko/.gradle/
 build/
 *.apk
 *.aab
+/*.zip
+/*.log
 local.properties
 
 # 签名私钥与密码文件绝不提交
