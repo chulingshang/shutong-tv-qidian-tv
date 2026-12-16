@@ -121,10 +121,11 @@
     if(!live())return;
     if(!match){finish("redirect");return;}
     if(!(data instanceof String)||((String)data).trim().isEmpty()){finish("invalid");return;}
-    chapterCache.retain(bookId,index,(String)data);
-    if(chapterCache.contains(index)){
-     logState("chapter prefetch ready book="+bookId+" index="+index+" current="+chapter+" cached="+indexList(chapterCache.indices())+" size="+chapterCache.size());
-     finish("ready",true);
+     chapterCache.retain(bookId,index,(String)data);
+     if(chapterCache.contains(index)){
+      logState("chapter prefetch ready book="+bookId+" index="+index+" current="+chapter+" cached="+indexList(chapterCache.indices())+" size="+chapterCache.size());
+      if(speechWantedChapter==index&&narration!=null&&narration.active()){speechWantedChapter=-1;narration.prepareChapter(index,(String)data);}
+      finish("ready",true);
     }else{
      logState("chapter prefetch discarded stale book="+bookId+" index="+index+" current="+chapter+" cached="+indexList(chapterCache.indices()));
      finish("stale",false);

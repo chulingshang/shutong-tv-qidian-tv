@@ -40,24 +40,27 @@ public final class SpeechReaderPlaybackTest {
         public boolean isShutdown() { return shutdown; }
         public boolean isTerminated() { return shutdown&&tasks.isEmpty(); }
         public boolean awaitTermination(long timeout,TimeUnit unit) { return isTerminated(); }
-        void runNext() { check(!tasks.isEmpty(),"expected submitted synthesis task");Runnable task=tasks.remove();task.run();if(task instanceof Future<?>){try{((Future<?>)task).get();}catch(Exception e){throw new AssertionError("network task failed outside production exception handling",e);}} }
+        void runNext() { check(!tasks.isEmpty(),"expected submitted synthesis task");Runnable task=tasks.remove();task.run();if(task instanceof Future<?>&&!((Future<?>)task).isCancelled()){try{((Future<?>)task).get();}catch(Exception e){throw new AssertionError("network task failed outside production exception handling",e);}} }
     }
     static final class Events implements SpeechReader.Listener {
-        final List<String> ranges=new ArrayList<>(),errors=new ArrayList<>();final List<Integer> positions=new ArrayList<>();int changes,finished;
+        final List<String> ranges=new ArrayList<>(),errors=new ArrayList<>(),chapterBodies=new ArrayList<>();final List<Integer> positions=new ArrayList<>(),chapterRequests=new ArrayList<>();int changes,finished;
         public void position(int offset) { positions.add(offset); }
         public void range(int start,int end) { ranges.add(start+":"+end); }
         public void changed() { changes++; }
         public void finished() { finished++; }
         public void error(String message) { errors.add(message); }
+        public void requestChapter(int index) { chapterRequests.add(index); }
+        public void chapterStarted(int index,String text) { chapterBodies.add(index+":"+text); }
         String lastRange() { return ranges.get(ranges.size()-1); }
     }
     static final class Fixture implements AutoCloseable {
-        final Context context;final Events events=new Events();final SpeechReader reader;final ManualExecutor network=new ManualExecutor();
+        final Context context;final Events events=new Events();final SpeechReader reader;final ManualExecutor network=new ManualExecutor(),chapterNetwork=new ManualExecutor();
         Fixture() throws Exception {
             Handler.reset();requests.clear();MediaPlayer.instances.clear();
             Path root=Path.of(System.getProperty("playback.test.output","out/playback-tests"),"tmp");Files.createDirectories(root);
             context=new Context(Files.createTempDirectory(root,"case-").toFile());reader=new SpeechReader(context,events);
             ((ExecutorService)get(reader,"network")).shutdownNow();set(reader,"network",network);
+            ((ExecutorService)get(reader,"chapterNetwork")).shutdownNow();set(reader,"chapterNetwork",chapterNetwork);
         }
         void start(String text) { reader.start(text,0,1f,CLOUD); }
         void arrive() { network.runNext();Handler.flush(); }
@@ -263,6 +266,55 @@ public final class SpeechReaderPlaybackTest {
             equal("-1:-1",f.events.lastRange(),"natural completion clears highlight");equal(0,Handler.pending(),"natural completion removes progress timer");f.healthy();
         }
     }
+    static void nextChapterIsPreparedAndPlayedContinuously() throws Exception {
+        try(Fixture f=new Fixture()) {
+            String nextText="甲乙丙丁戊己庚辛壬癸，故事继续。".repeat(28);
+            f.reader.start("本章正文。",0,1f,CLOUD,0,2);equal(List.of(1),f.events.chapterRequests,"next chapter requested immediately when narration starts");f.arrive();MediaPlayer first=f.prepare();
+            f.reader.prepareChapter(1,nextText);equal(1,f.chapterNetwork.submitted,"one background worker prepares the next chapter");
+            f.chapterNetwork.runNext();Handler.flush();
+            Object prepared=get(f.reader,"preparedChapter");check(prepared!=null,"complete next chapter is retained in chapter slot");
+            @SuppressWarnings("unchecked") ArrayDeque<Object> segments=(ArrayDeque<Object>)get(prepared,"segments");check(segments.size()>1,"next chapter is split into speech segments");
+            File firstChapterFile=(File)get(segments.peekFirst(),"file");check(firstChapterFile.exists(),"prefetched chapter audio exists in device cache");
+            first.fireCompletion();Handler.flush();
+            equal(List.of("1:"+nextText),f.events.chapterBodies,"chapter callback occurs after next audio preparation");
+            equal(1,get(f.reader,"currentChapter"),"speech session advanced chapter index");
+            equal(List.of(1),f.events.chapterRequests,"last chapter does not request beyond book boundary");
+            MediaPlayer second=f.player();check(second!=null&&second!=first,"chapter boundary immediately creates next player");
+            equal(firstChapterFile.getAbsolutePath(),second.dataSource,"playback consumes first prefetched chapter WAV");
+            f.prepare();
+            while(f.reader.active()){
+                MediaPlayer current=f.player();if(current==null)break;
+                if(!f.network.tasks.isEmpty())f.arrive();current.fireCompletion();Handler.flush();
+            }
+            check(!f.reader.active(),"last chapter completes without looping");equal(1,f.events.finished,"book completion reported once");drainedDeletes();
+            check(!firstChapterFile.exists(),"played chapter WAV is deleted after playback");f.healthy();
+        }
+    }
+    static void followingChapterPreparationDoesNotDeleteCurrentAudioQueue() throws Exception {
+        try(Fixture f=new Fixture()) {
+            String nextText="甲乙丙丁戊己庚辛壬癸，故事继续。".repeat(28);
+            f.reader.start("本章正文。",0,1f,CLOUD,0,3);f.arrive();MediaPlayer first=f.prepare();
+            f.reader.prepareChapter(1,nextText);f.chapterNetwork.runNext();Handler.flush();
+            Object ready=get(f.reader,"preparedChapter");@SuppressWarnings("unchecked") ArrayDeque<Object> segments=(ArrayDeque<Object>)get(ready,"segments");
+            first.fireCompletion();Handler.flush();MediaPlayer chapterPlayer=f.player();check(chapterPlayer!=null&&chapterPlayer!=first,"next chapter starts at prior chapter boundary");
+            @SuppressWarnings("unchecked") ArrayDeque<Object> currentQueue=(ArrayDeque<Object>)get(f.reader,"preparedSegments");
+            check(!currentQueue.isEmpty(),"remaining next-chapter WAV segments become active queue");
+            File queued=(File)get(currentQueue.peekFirst(),"file");f.reader.prepareChapter(2,"第三章也已提前生成。".repeat(3));
+            check(currentQueue.size()==segments.size()-1,"starting the following pre-generation keeps queued playback segments");
+            check(queued.exists(),"current playback WAV remains available while following chapter generates");
+            f.reader.stop();drainedDeletes();check(!queued.exists(),"stop cleans remaining current-chapter audio");f.healthy();
+        }
+    }
+    static void pauseCancelsAndResumeRestartsChapterPreparation() throws Exception {
+        try(Fixture f=new Fixture()) {
+            f.reader.start("本章正文。",0,1f,CLOUD,0,2);f.arrive();MediaPlayer current=f.prepare();
+            f.reader.prepareChapter(1,"下一章内容。".repeat(8));equal(1,f.chapterNetwork.submitted,"next chapter worker queued");
+            f.reader.pause();check(f.reader.paused(),"reader pauses");check(!(Boolean)get(f.reader,"chapterPreparing"),"background chapter task no longer reports running after pause");
+            f.reader.resume();check(!f.reader.paused()&&current.playing,"current player resumes");equal(2,f.chapterNetwork.submitted,"resume restarts the interrupted next chapter task");
+            f.chapterNetwork.runNext();f.chapterNetwork.runNext();Handler.flush();
+            check(get(f.reader,"preparedChapter")!=null,"resumed generation completes a ready chapter");f.reader.stop();f.healthy();
+        }
+    }
     static void run(String name,Checked test) throws Exception { test.run();passed++;System.out.println("PASS "+name); }
     public static void main(String[] arguments) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> {
@@ -288,6 +340,9 @@ public final class SpeechReaderPlaybackTest {
         run("stop cancels pending synthesis and dispatches disconnect",SpeechReaderPlaybackTest::stopCancelsPendingNetworkAndDisconnects);
         run("restarted session rejects old queued WAV",SpeechReaderPlaybackTest::restartedSessionRejectsOldQueuedResult);
         run("natural completion cleans final audio and finishes once",SpeechReaderPlaybackTest::normalCompletionClearsRangeAndFinishesOnce);
+        run("next chapter audio is prepared and auto-played",SpeechReaderPlaybackTest::nextChapterIsPreparedAndPlayedContinuously);
+        run("following chapter preparation preserves queued playback",SpeechReaderPlaybackTest::followingChapterPreparationDoesNotDeleteCurrentAudioQueue);
+        run("pause cancels and resume restarts next-chapter generation",SpeechReaderPlaybackTest::pauseCancelsAndResumeRestartsChapterPreparation);
         System.out.println("SpeechReader playback regression: "+passed+" tests, "+assertions+" assertions passed");
     }
 }

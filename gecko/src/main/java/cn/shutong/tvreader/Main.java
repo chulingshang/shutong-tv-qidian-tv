@@ -528,20 +528,37 @@ public class Main extends Activity {
   if(id().equals("demo")){display(i,offset,sample(i));return;}
   String cached=chapterCache.get(i);if(cached!=null){logState("chapter cache hit book="+id()+" index="+i+" page="+offset+" hits="+chapterCache.hits());display(i,offset,cached);return;}prefetchCancel("foreground");logState("chapter cache miss book="+id()+" index="+i+" hits="+chapterCache.hits()+" misses="+chapterCache.misses());load("/chapter/"+id()+"/"+c.optString(0)+"/","read",id(),v->display(i,offset,(String)v));}
  void display(int i,int pos,String body){prefetchCancel("display");toc=false;chapter=i;store(true);reader=new Reader(body,pos);show(reader);chapterCacheEnter(i,body);}
- SpeechReader narration; String speechKey=""; boolean speechPreview; AlertDialog speechVoiceDialog;
+  SpeechReader narration; String speechKey=""; boolean speechPreview; int speechWantedChapter=-1; AlertDialog speechVoiceDialog;
  SpeechReader speaker(){
   if(narration==null)narration=new SpeechReader(this,new SpeechReader.Listener(){
    public void position(int offset){if(!speechPreview&&reader!=null&&current==reader)reader.revealSpeech(offset);}
    public void range(int start,int end){if(reader!=null&&(!speechPreview||start<0)){reader.highlightSpeech(start,end);logState("speech highlight start="+start+" end="+end);}}
     public void changed(){if(reader!=null)reader.invalidate();refreshReaderControls();}
-   public void finished(){toast(speechPreview?"试音结束":"本章朗读完成，换章后可再次开始");speechPreview=false;}
-   public void error(String message){speechPreview=false;toast(message);}
+    public void finished(){toast(speechPreview?"试音结束":"连续朗读完成");speechPreview=false;speechWantedChapter=-1;}
+    public void error(String message){speechPreview=false;speechWantedChapter=-1;toast(message);}
+    public void requestChapter(int index){requestNarrationChapter(index);}
+    public void chapterStarted(int index,String body){displayNarrationChapter(index,body);}
   });return narration;
  }
- void stopNarration(){if(narration!=null)narration.stop();speechPreview=false;}
+  void stopNarration(){if(narration!=null)narration.stop();speechPreview=false;speechWantedChapter=-1;}
  void pauseNarration(){if(narration!=null)narration.pause();}
    protected void onPause(){readerClockPause();prefetchPause();if(readerSettings!=null)readerSettings.dismiss();if(narration!=null)narration.cancelVoicePreparation();if(speechVoiceDialog!=null){speechVoiceDialog.dismiss();speechVoiceDialog=null;}pauseNarration();super.onPause();}
- String speechStatus(){return narration!=null&&narration.active()?narration.status():"";}
+  String speechStatus(){return narration!=null&&narration.active()?narration.status():"";}
+  void requestNarrationChapter(int index){
+   if(speechPreview||narration==null||!narration.active()||index!=chapter+1)return;
+   if(chapters==null||index<0||index>=chapters.length()){narration.chapterUnavailable("本书可读章节已读完");return;}
+   JSONArray row=chapters.optJSONArray(index);if(row==null||row.optBoolean(2)){narration.chapterUnavailable("下一章已锁定或无法读取，连续朗读已停止");return;}
+   if(id().equals("demo")){narration.prepareChapter(index,sample(index));return;}
+   if(chapterCache.contains(index)){narration.prepareChapter(index,chapterCache.get(index));return;}
+   speechWantedChapter=index;
+   if(prefetchJob!=null&&prefetchJob.index!=index){prefetchCancel("speech-next-priority");}
+   prefetchTried.remove(index);scheduleChapterPrefetch();
+  }
+  void displayNarrationChapter(int index,String body){
+   if(!narration.active()||index<0||index>=chapters.length())return;
+   chapter=index;toc=false;store(true);Reader nextReader=new Reader(body,0);
+   if(current!=null)root.removeView(current);current=reader=nextReader;root.addView(nextReader,-1,-1);nextReader.requestFocus();bar();readerClockChangedView();chapterCacheEnter(index,body);
+  }
  void speechControls(){
    SpeechReader s=speaker();
    String rateLabel=prefs.getInt("speech_protocol",0)==MiMoSpeech.PROTOCOL?"语速与停顿：通过情感提示词设置":"语速："+prefs.getFloat("speech_rate",1f)+" 倍";
@@ -636,10 +653,11 @@ public class Main extends Activity {
    String url=prefs.getString("speech_url","");
     if(!SpeechReader.validEndpoint(url)||(!prefs.contains("speech_secret")&&speechKey.isEmpty())){configureSpeech();return;}
     String profile=prefs.getString("speech_profile","");if(!profile.isEmpty()&&(!MiMoSpeech.ENDPOINT.equals(url)||prefs.getInt("speech_protocol",0)!=MiMoSpeech.PROTOCOL)){toast("专属音色仅支持已配置的小米 MiMo 官方接口，请重新选择音色");return;}
-   if(!url.equals(prefs.getString("speech_consent",""))){dialogBuilder().setTitle("使用 AI 生成语音").setMessage("正在朗读的正文会分段发送到：\n"+Uri.parse(url).getHost()+"\n\n可能产生服务商费用，实际语音由 AI 生成。播放时会提前生成下一段，可随时暂停或停止。").setPositiveButton("同意并开始",(d,i)->{prefs.edit().putString("speech_consent",url).apply();beginNarration(preview);}).setNegativeButton("取消",null).show();return;}
+    if(!url.equals(prefs.getString("speech_consent",""))||(!preview&&!prefs.getBoolean("speech_continuous_consent",false))){dialogBuilder().setTitle("使用 AI 生成语音").setMessage("正在朗读的正文会分段发送到：\n"+Uri.parse(url).getHost()+"\n\n连续朗读会在播放本章时额外生成下一章全部语音，生成内容只暂存于本机，可能增加请求量及服务费用；可随时暂停或停止。").setPositiveButton("同意并开始",(d,i)->{SharedPreferences.Editor consent=prefs.edit().putString("speech_consent",url);if(!preview)consent.putBoolean("speech_continuous_consent",true);consent.apply();beginNarration(preview);}).setNegativeButton("取消",null).show();return;}
   stopNarration();speechPreview=preview;
    SpeechReader.Cloud cloud=speechCloud(url,prefs.getString("speech_profile",""));
-  speaker().start(preview?"夜色渐渐笼罩海面。她轻轻推开木门，微笑着说：“你终于回来了。”远处的灯塔亮了，像一个温柔的回答。":reader.body,preview?0:reader.position(),prefs.getFloat("speech_rate",1f),cloud);
+   if(preview)speaker().start("夜色渐渐笼罩海面。她轻轻推开木门，微笑着说：“你终于回来了。”远处的灯塔亮了，像一个温柔的回答。",0,prefs.getFloat("speech_rate",1f),cloud);
+   else speaker().start(reader.body,reader.position(),prefs.getFloat("speech_rate",1f),cloud,chapter,chapters==null?0:chapters.length());
  }
 
  AlertDialog readerSettings;
@@ -908,10 +926,11 @@ public class Main extends Activity {
     if(!live())return;
     if(!match){finish("redirect");return;}
     if(!(data instanceof String)||((String)data).trim().isEmpty()){finish("invalid");return;}
-    chapterCache.retain(bookId,index,(String)data);
-    if(chapterCache.contains(index)){
-     logState("chapter prefetch ready book="+bookId+" index="+index+" current="+chapter+" cached="+indexList(chapterCache.indices())+" size="+chapterCache.size());
-     finish("ready",true);
+     chapterCache.retain(bookId,index,(String)data);
+     if(chapterCache.contains(index)){
+      logState("chapter prefetch ready book="+bookId+" index="+index+" current="+chapter+" cached="+indexList(chapterCache.indices())+" size="+chapterCache.size());
+      if(speechWantedChapter==index&&narration!=null&&narration.active()){speechWantedChapter=-1;narration.prepareChapter(index,(String)data);}
+      finish("ready",true);
     }else{
      logState("chapter prefetch discarded stale book="+bookId+" index="+index+" current="+chapter+" cached="+indexList(chapterCache.indices()));
      finish("stale",false);

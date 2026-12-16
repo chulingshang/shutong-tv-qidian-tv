@@ -7,8 +7,10 @@ import android.os.Handler;
 import android.os.Looper;
 import java.io.*;
 import java.net.URL;
+import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
@@ -20,6 +22,8 @@ final class SpeechReader {
         void changed();
         void finished();
         void error(String message);
+        default void requestChapter(int index){}
+        default void chapterStarted(int index,String text){}
     }
     static final class Cloud {
         final String endpoint, key, model, voice, instructions, profileId;
@@ -49,16 +53,36 @@ final class SpeechReader {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final AudioManager audio;
     private final ExecutorService network=Executors.newSingleThreadExecutor();
+    private final ExecutorService chapterNetwork=Executors.newSingleThreadExecutor();
     private static final ExecutorService cleanup=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"speech-file-cleanup");t.setDaemon(true);return t;});
     private final SpeechText.Prefetch<File> buffered=new SpeechText.Prefetch<>();
+    private static final class Segment {
+        final int start,end;
+        final File file;
+        Segment(int start,int end,File file){this.start=start;this.end=end;this.file=file;}
+    }
+    private static final class PreparedChapter {
+        final int index;
+        final String text;
+        final ArrayDeque<Segment> segments;
+        PreparedChapter(int index,String text,ArrayDeque<Segment> segments){this.index=index;this.text=text;this.segments=segments;}
+    }
+    private final ArrayDeque<Segment> preparedSegments=new ArrayDeque<>();
     private final AudioManager.OnAudioFocusChangeListener focus=change->{if(change<0)main.post(this::pause);};
-    private boolean active, paused, closed, preparingVoice;
+    private boolean active, paused, closed, preparingVoice,chapterPreparing,chapterFailed;
     private String text="", status="未开始";
-    private int offset, epoch, synthesisCount;
+    private int offset, epoch,currentChapter=-1,chapterCount=-1,nextChapterIndex=-1;
+    private volatile int chapterTicket;
+    private final AtomicInteger synthesisCount=new AtomicInteger();
+    private volatile boolean chapterWorkerCancelled;
     private float rate=1f;
     private Cloud cloud;
     private Future<?> request;
+    private Future<?> chapterRequest;
     private volatile HttpsURLConnection connection;
+    private volatile HttpsURLConnection chapterConnection;
+    private String nextChapterText;
+    private PreparedChapter preparedChapter;
     private MediaPlayer player;
     private File playingFile;
     private boolean prepared;
@@ -81,19 +105,77 @@ final class SpeechReader {
     String diagnostics(){
         int ms=-1;
         try{if(player!=null&&prepared)ms=player.getCurrentPosition();}catch(IllegalStateException ignored){}
-        return "requests="+synthesisCount+" positionMs="+ms+" player="+(player!=null)+" prepared="+prepared+" nextPending="+buffered.pending();
+        return "requests="+synthesisCount.get()+" positionMs="+ms+" player="+(player!=null)+" prepared="+prepared+" nextPending="+buffered.pending()+" chapterPreparing="+chapterPreparing+" chapterQueued="+preparedSegments.size();
     }
     void start(String text, int start, float rate, Cloud cloud) {
+        start(text,start,rate,cloud,-1,-1);
+    }
+    void start(String text,int start,float rate,Cloud cloud,int chapterIndex,int totalChapters) {
         stop(); if(closed)return;
         if(cloud==null){listener.error("请先配置 AI 朗读接口");return;}
         this.text=text; this.offset=SpeechText.skipSpace(text,start); this.rate=rate; this.cloud=cloud;
+        currentChapter=chapterIndex;chapterCount=totalChapters;
         if(offset>=text.length()){listener.error("当前章节已读完");return;}
-        active=true; paused=false; next();
+        active=true; paused=false;
+        if(chapterCount>=0&&currentChapter>=0&&currentChapter+1<chapterCount)listener.requestChapter(currentChapter+1);
+        next();
     }
+    void prepareChapter(int index,String body){
+        if(closed||!active||chapterCount<0||index!=currentChapter+1||body==null||body.trim().isEmpty())return;
+        if(index==nextChapterIndex&&(chapterPreparing||preparedChapter!=null||chapterFailed))return;
+        cancelChapterPreparation();nextChapterIndex=index;nextChapterText=body;chapterFailed=false;
+        if(body.length()>60000){chapterFailed=true;chapterPreparing=false;status="下一章较长，将在播放时逐段生成";listener.changed();if(offset>=text.length())next();return;}
+        chapterPreparing=true;status=offset>=text.length()?"正在生成下一章语音":"正在播放并预生成下一章";listener.changed();
+        final int ticket=chapterTicket,session=epoch;final String source=body;final int target=index;final Cloud settings=cloud;final float speed=rate;
+        chapterWorkerCancelled=false;
+        chapterRequest=chapterNetwork.submit(()->{
+            ArrayDeque<Segment> result=new ArrayDeque<>();
+            try{
+                int cursor=0;
+                while(cursor<source.length()){
+                    if(chapterWorkerCancelled||ticket!=chapterTicket||Thread.currentThread().isInterrupted())throw new InterruptedException();
+                    int start=SpeechText.skipSpace(source,cursor);
+                    if(start>=source.length())break;
+                    int end=SpeechText.end(source,start,220);
+                    if(end<=start)throw new IOException("invalid chapter segment");
+                    File file=synthesizeFile(settings,source.substring(start,end),speed,true);
+                    if(chapterWorkerCancelled||ticket!=chapterTicket||Thread.currentThread().isInterrupted()){file.delete();throw new InterruptedException();}
+                    if(result.size()>=256){file.delete();throw new SpeechFailure("下一章语音过长，将在播放时逐段生成");}
+                    long bytes=file.length();for(Segment segment:result)bytes+=segment.file.length();
+                    if(bytes>160L*1024L*1024L){file.delete();throw new SpeechFailure("下一章语音缓存超出本机上限，将在播放时逐段生成");}
+                    result.addLast(new Segment(start,end,file));cursor=end;
+                }
+                main.post(()->{
+                    if(!sessionLive(session)||ticket!=chapterTicket||target!=currentChapter+1){deleteSegments(result);return;}
+                    chapterRequest=null;chapterPreparing=false;chapterFailed=false;preparedChapter=new PreparedChapter(target,source,result);
+                    status=offset>=text.length()?"下一章语音已准备，正在接续":"正在播放，下一章语音已准备";listener.changed();
+                    if(offset>=text.length()&&!paused)next();
+                });
+            }catch(Exception error){
+                deleteSegments(result);
+                final String message=safeError(error,"下一章语音预生成失败，将在播放时逐段生成");
+                main.post(()->{
+                    if(!sessionLive(session)||ticket!=chapterTicket)return;
+                    chapterRequest=null;chapterPreparing=false;chapterFailed=true;status="下一章将边播边生成";listener.changed();
+                    if(offset>=text.length()&&!paused)next();
+                });
+            }
+        });
+    }
+    private static void deleteSegments(ArrayDeque<Segment> segments){while(!segments.isEmpty()){Segment segment=segments.removeFirst();if(segment.file!=null)segment.file.delete();}}
+    private void cancelChapterPreparation(){
+        chapterTicket++;chapterWorkerCancelled=true;
+        if(chapterRequest!=null){chapterRequest.cancel(true);chapterRequest=null;}
+        HttpsURLConnection c=chapterConnection;if(c!=null){chapterConnection=null;SpeechConnection.disconnect(c);}
+        if(preparedChapter!=null){deleteSegments(preparedChapter.segments);preparedChapter=null;}
+        chapterPreparing=false;chapterFailed=false;nextChapterIndex=-1;nextChapterText=null;
+    }
+    void chapterUnavailable(String message){if(!active)return;stop();listener.error(message);}
     void resume(){
         if(!active||!paused||closed)return;
         if(!audioFocus())return;
         paused=false;
+        if(nextChapterText!=null&&preparedChapter==null&&!chapterPreparing&&!chapterFailed)prepareChapter(nextChapterIndex,nextChapterText);
         if(player==null)next();
         else if(prepared)startPlayer(epoch,player);
         else{status="AI 正在准备音频";listener.changed();}
@@ -101,17 +183,25 @@ final class SpeechReader {
     void pause(){
         if(!active||paused)return;
         paused=true;main.removeCallbacks(progress);
+        pauseChapterPreparation();
         try{if(player!=null&&prepared&&player.isPlaying())player.pause();}
         catch(IllegalStateException e){fail("音频暂停失败，请重新开始朗读");return;}
         // Keep the player, the current file, and the one in-flight/ready prefetch slot.
         // A request already sent may finish while paused, but no next request starts.
         audio.abandonAudioFocus(focus);status="已暂停（保留播放位置）";listener.changed();
     }
+    private void pauseChapterPreparation(){
+        if(!chapterPreparing)return;
+        chapterTicket++;chapterWorkerCancelled=true;
+        if(chapterRequest!=null){chapterRequest.cancel(true);chapterRequest=null;}
+        HttpsURLConnection c=chapterConnection;if(c!=null){chapterConnection=null;SpeechConnection.disconnect(c);}
+        chapterPreparing=false;
+    }
     void stop(){
-        active=false;paused=false;preparingVoice=false;cancel();text="";cloud=null;status="未开始";listener.range(-1,-1);listener.changed();
+        active=false;paused=false;preparingVoice=false;deleteSegments(preparedSegments);cancelChapterPreparation();cancel();text="";cloud=null;status="未开始";listener.range(-1,-1);listener.changed();
     }
     void cancelVoicePreparation(){if(preparingVoice)stop();}
-    void close(){if(closed)return;stop();closed=true;network.shutdownNow();}
+    void close(){if(closed)return;stop();closed=true;network.shutdownNow();chapterNetwork.shutdownNow();}
     private static void discard(File file){if(file!=null)cleanup.execute(()->file.delete());}
     private void cancel(){
         epoch++;
@@ -171,11 +261,12 @@ final class SpeechReader {
     private static String httpError(int code){
         return code==401||code==403?"MiMo / AI 服务拒绝授权（HTTP "+code+"），请检查 Key 和所选语音模型权限":code==402||code==429?"MiMo / AI 服务额度不足或请求过快（HTTP "+code+"），请稍后重试":code>=300&&code<400?"AI 服务发生重定向，请填写最终 HTTPS 地址":"AI 服务返回 HTTP "+code+"，请检查模型与参数";
     }
-    private byte[] requestMiMo(Cloud settings,JSONObject body,int timeout) throws Exception {
+    private byte[] requestMiMo(Cloud settings,JSONObject body,int timeout) throws Exception {return requestMiMo(settings,body,timeout,false);}
+    private byte[] requestMiMo(Cloud settings,JSONObject body,int timeout,boolean chapter) throws Exception {
         if(!validEndpoint(settings.endpoint))throw new SpeechFailure("AI 语音接口地址无效");
         String token=key(settings);HttpsURLConnection c=(HttpsURLConnection)new URL(settings.endpoint).openConnection();
         try{
-            connection=c;MiMoVoices.interrupted();
+            if(chapter)chapterConnection=c;else connection=c;MiMoVoices.interrupted();
             c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(timeout);c.setRequestMethod("POST");c.setDoOutput(true);
             c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setRequestProperty("Accept","application/json");c.setRequestProperty("Authorization","Bearer "+token);
             byte[] bytes=body.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
@@ -191,7 +282,7 @@ final class SpeechReader {
             byte[] wave=android.util.Base64.decode(MiMoSpeech.audioData(json.toString("UTF-8")),android.util.Base64.DEFAULT);
             if(wave.length>12*1024*1024||!MiMoSpeech.isWave(wave))throw new SpeechFailure("MiMo 返回的 WAV 音频无效");
             MiMoVoices.interrupted();return wave;
-        }finally{if(connection==c)connection=null;c.disconnect();}
+        }finally{if(chapter){if(chapterConnection==c)chapterConnection=null;}else if(connection==c)connection=null;c.disconnect();}
     }
     private void fail(String message){stop();listener.error(message);}
     private boolean audioFocus(){
@@ -201,8 +292,24 @@ final class SpeechReader {
     private void next(){
         if(closed||!active||paused)return;
         offset=SpeechText.skipSpace(text,offset);
-        if(offset>=text.length()){stop();listener.finished();return;}
+        if(offset>=text.length()){
+            if(chapterCount>=0&&currentChapter+1<chapterCount){
+                if(preparedChapter!=null&&preparedChapter.index==currentChapter+1){
+                    PreparedChapter ready=preparedChapter;preparedChapter=null;
+                    deleteSegments(preparedSegments);preparedSegments.addAll(ready.segments);
+                    text=ready.text;currentChapter=ready.index;nextChapterIndex=-1;nextChapterText=null;chapterFailed=false;offset=0;
+                    listener.chapterStarted(currentChapter,text);if(currentChapter+1<chapterCount)listener.requestChapter(currentChapter+1);next();return;
+                }
+                if(chapterFailed&&nextChapterText!=null){
+                    text=nextChapterText;currentChapter++;nextChapterIndex=-1;nextChapterText=null;chapterFailed=false;chapterPreparing=false;offset=0;
+                    listener.chapterStarted(currentChapter,text);if(currentChapter+1<chapterCount)listener.requestChapter(currentChapter+1);next();return;
+                }
+                status=chapterPreparing?"正在准备下一章语音":"正在读取下一章";listener.changed();listener.requestChapter(currentChapter+1);return;
+            }
+            stop();listener.finished();return;
+        }
         if(!audioFocus()){paused=true;return;}
+        if(!preparedSegments.isEmpty()&&preparedSegments.peekFirst().start==offset){Segment segment=preparedSegments.removeFirst();play(epoch,segment.end,segment.file);return;}
         if(buffered.matches(offset)){
             if(buffered.pending()){status="AI 正在接续下一段";listener.changed();return;}
             if(buffered.error()!=null){fail(buffered.error());return;}
@@ -222,55 +329,47 @@ final class SpeechReader {
         if(!sessionLive(ticket)||!buffered.complete(slot,start,end,file,error)){discard(file);return;}
         if(player==null&&!paused)next();
     }
-    private void synthesize(int ticket,int slot,int start,int end,String sentence,Cloud settings,float speed){
-        synthesisCount++;
-        request=network.submit(()->{
-            File file=null;HttpsURLConnection c=null;
-            try {
-                if(!validEndpoint(settings.endpoint))throw new IOException();
-                boolean mimo=settings.protocol==MiMoSpeech.PROTOCOL;
-                if(!settings.profileId.isEmpty()&&(!mimo||!MiMoSpeech.ENDPOINT.equals(settings.endpoint)))throw new SpeechFailure("专属音色仅支持小米 MiMo 官方接口，请重新选择音色或服务");
-                if(mimo){
-                    String voice=settings.voice,model=settings.model;
-                    if(!settings.profileId.isEmpty()){
-                        MiMoVoices.Profile profile=MiMoVoices.find(settings.profileId);
-                        if(profile==null)throw new SpeechFailure("已保存的专属音色不存在，请重新选择");
-                        if(settings.referenceVoice==null){
-                            byte[] wave;
-                            try{wave=MiMoVoices.read(context.getFilesDir(),name->context.getAssets().open(name),profile);}
-                            catch(FileNotFoundException e){throw new SpeechFailure("专属音色参考样音缺失，请在书童专属音色中创建后再朗读");}
-                            settings.referenceVoice="data:audio/wav;base64,"+android.util.Base64.encodeToString(wave,android.util.Base64.NO_WRAP);
-                        }
-                        voice=settings.referenceVoice;model=MiMoSpeech.CLONE_MODEL;
-                    }
-                    byte[] wave=requestMiMo(settings,MiMoSpeech.request(model,voice,settings.instructions,sentence),60000);
-                    file=File.createTempFile("narration-",".wav",context.getCacheDir());
-                    try(OutputStream out=new FileOutputStream(file)){out.write(wave);}
-                }else{
+    private File synthesizeFile(Cloud settings,String sentence,float speed,boolean chapter) throws Exception {
+        synthesisCount.incrementAndGet();
+        File file=null;HttpsURLConnection c=null;
+        try{
+            if(!validEndpoint(settings.endpoint))throw new IOException();
+            boolean mimo=settings.protocol==MiMoSpeech.PROTOCOL;
+            if(!settings.profileId.isEmpty()&&(!mimo||!MiMoSpeech.ENDPOINT.equals(settings.endpoint)))throw new SpeechFailure("专属音色仅支持小米 MiMo 官方接口，请重新选择音色或服务");
+            if(mimo){
+                String voice=settings.voice,model=settings.model;
+                if(!settings.profileId.isEmpty()){
+                    MiMoVoices.Profile profile=MiMoVoices.find(settings.profileId);
+                    if(profile==null)throw new SpeechFailure("已保存的专属音色不存在，请重新选择");
+                    if(settings.referenceVoice==null){byte[] wave;try{wave=MiMoVoices.read(context.getFilesDir(),name->context.getAssets().open(name),profile);}catch(FileNotFoundException e){throw new SpeechFailure("专属音色参考样音缺失，请在书童专属音色中创建后再朗读");}settings.referenceVoice="data:audio/wav;base64,"+android.util.Base64.encodeToString(wave,android.util.Base64.NO_WRAP);}
+                    voice=settings.referenceVoice;model=MiMoSpeech.CLONE_MODEL;
+                }
+                byte[] wave=requestMiMo(settings,MiMoSpeech.request(model,voice,settings.instructions,sentence),60000,chapter);
+                file=File.createTempFile("narration-",".wav",context.getCacheDir());try(OutputStream out=new FileOutputStream(file)){out.write(wave);}
+            }else{
                 String input=settings.protocol==1&&!settings.instructions.isEmpty()?settings.instructions+"<|endofprompt|>"+sentence:sentence;
                 JSONObject body=new JSONObject().put("model",settings.model).put("voice",settings.voice).put("input",input).put("response_format","mp3").put("speed",speed);
                 if(settings.protocol==2&&!settings.instructions.isEmpty())body.put("instructions",settings.instructions);
-                c=(HttpsURLConnection)new URL(settings.endpoint).openConnection();
-                connection=c;
+                c=(HttpsURLConnection)new URL(settings.endpoint).openConnection();if(chapter)chapterConnection=c;else connection=c;
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                 c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(45000);c.setRequestMethod("POST");c.setDoOutput(true);
                 c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setRequestProperty("Accept","audio/mpeg");c.setRequestProperty("Authorization","Bearer "+key(settings));
-                byte[] bytes=body.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
-                try(OutputStream out=c.getOutputStream()){out.write(bytes);}
-                int code=c.getResponseCode();
-                if(code!=200)throw new SpeechFailure(httpError(code));
-                String type=c.getContentType();
-                    if(type==null||!(type.toLowerCase(Locale.ROOT).startsWith("audio/")||type.toLowerCase(Locale.ROOT).startsWith("application/octet-stream")))throw new IOException();
-                    file=File.createTempFile("narration-",".mp3",context.getCacheDir());int total=0;
-                    try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(file)){
-                        byte[] buffer=new byte[8192];int n;
-                        while((n=in.read(buffer))!=-1){if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();total+=n;if(total>12*1024*1024)throw new IOException();out.write(buffer,0,n);}
-                    }
-                    if(total==0)throw new IOException();
-                }
-                MiMoVoices.interrupted();final File result=file;file=null;main.post(()->receive(ticket,slot,start,end,result,null));
-            }catch(Exception e){final String message=safeError(e,settings.protocol==MiMoSpeech.PROTOCOL?"MiMo 语音请求失败，请检查网络、Key、语音模型与音色；需返回 JSON 内嵌 WAV 音频":"AI 语音请求失败，请检查网络、HTTPS 地址及服务是否返回 MP3 音频");main.post(()->receive(ticket,slot,start,end,null,message));}
-            finally{if(file!=null)file.delete();if(c!=null){if(connection==c)connection=null;c.disconnect();}}
+                byte[] bytes=body.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);try(OutputStream out=c.getOutputStream()){out.write(bytes);}
+                int code=c.getResponseCode();if(code!=200)throw new SpeechFailure(httpError(code));String type=c.getContentType();
+                if(type==null||!(type.toLowerCase(Locale.ROOT).startsWith("audio/")||type.toLowerCase(Locale.ROOT).startsWith("application/octet-stream")))throw new IOException();
+                file=File.createTempFile("narration-",".mp3",context.getCacheDir());int total=0;
+                try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(file)){byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1){if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();total+=n;if(total>12*1024*1024)throw new IOException();out.write(buffer,0,n);}}
+                if(total==0)throw new IOException();
+            }
+            MiMoVoices.interrupted();File result=file;file=null;return result;
+        }finally{if(file!=null)file.delete();if(c!=null){if(chapter){if(chapterConnection==c)chapterConnection=null;}else if(connection==c)connection=null;c.disconnect();}}
+    }
+    private void synthesize(int ticket,int slot,int start,int end,String sentence,Cloud settings,float speed){
+        request=network.submit(()->{
+            File file=null;
+            try{file=synthesizeFile(settings,sentence,speed,false);File result=file;file=null;main.post(()->receive(ticket,slot,start,end,result,null));}
+            catch(Exception e){final String message=safeError(e,settings.protocol==MiMoSpeech.PROTOCOL?"MiMo 语音请求失败，请检查网络、Key、语音模型与音色；需返回 JSON 内嵌 WAV 音频":"AI 语音请求失败，请检查网络、HTTPS 地址及服务是否返回 MP3 音频");main.post(()->receive(ticket,slot,start,end,null,message));}
+            finally{if(file!=null)file.delete();}
         });
     }
     private void play(int ticket,int end,File file){
@@ -293,7 +392,7 @@ final class SpeechReader {
     private void startPlayer(int ticket,MediaPlayer mp){
         if(!live(ticket)||player!=mp||!prepared)return;
         try{
-            mp.start();status="AI 朗读中";listener.changed();
+            mp.start();status=chapterPreparing?"AI 朗读中 · 正在预生成下一章":preparedChapter!=null?"AI 朗读中 · 下一章已准备":"AI 朗读中";listener.changed();
             main.removeCallbacks(progress);progress.run();prefetch(playingEnd);
         }catch(IllegalStateException e){fail("无法继续 AI 音频，请重新开始朗读");}
     }
