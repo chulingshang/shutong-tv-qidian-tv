@@ -83,6 +83,11 @@ final class SpeechReader {
     private volatile HttpsURLConnection chapterConnection;
     private String nextChapterText;
     private PreparedChapter preparedChapter;
+    private static void trace(String detail){System.out.println("STAudio "+detail);}
+    // Some providers permit a single synthesis in flight. Never hold the gate on the UI thread.
+    private final java.util.concurrent.locks.ReentrantLock synthesisGate=new java.util.concurrent.locks.ReentrantLock(true);
+    private CountDownLatch firstAudio=new CountDownLatch(0);
+    private static final class RateLimited extends IOException {}
     private MediaPlayer player;
     private File playingFile;
     private boolean prepared;
@@ -116,7 +121,7 @@ final class SpeechReader {
         this.text=text; this.offset=SpeechText.skipSpace(text,start); this.rate=rate; this.cloud=cloud;
         currentChapter=chapterIndex;chapterCount=totalChapters;
         if(offset>=text.length()){listener.error("当前章节已读完");return;}
-        active=true; paused=false;
+        active=true; paused=false;firstAudio=new CountDownLatch(1);
         if(chapterCount>=0&&currentChapter>=0&&currentChapter+1<chapterCount)listener.requestChapter(currentChapter+1);
         next();
     }
@@ -128,9 +133,11 @@ final class SpeechReader {
         chapterPreparing=true;status=offset>=text.length()?"正在生成下一章语音":"正在播放并预生成下一章";listener.changed();
         final int ticket=chapterTicket,session=epoch;final String source=body;final int target=index;final Cloud settings=cloud;final float speed=rate;
         chapterWorkerCancelled=false;
+        final CountDownLatch initial=firstAudio;
         chapterRequest=chapterNetwork.submit(()->{
-            ArrayDeque<Segment> result=new ArrayDeque<>();
+            int count=0; long bytes=0;
             try{
+                initial.await();
                 int cursor=0;
                 while(cursor<source.length()){
                     if(chapterWorkerCancelled||ticket!=chapterTicket||Thread.currentThread().isInterrupted())throw new InterruptedException();
@@ -138,22 +145,30 @@ final class SpeechReader {
                     if(start>=source.length())break;
                     int end=SpeechText.end(source,start,220);
                     if(end<=start)throw new IOException("invalid chapter segment");
+                    trace("preload begin index="+target+" start="+start);
                     File file=synthesizeFile(settings,source.substring(start,end),speed,true);
                     if(chapterWorkerCancelled||ticket!=chapterTicket||Thread.currentThread().isInterrupted()){file.delete();throw new InterruptedException();}
-                    if(result.size()>=256){file.delete();throw new SpeechFailure("下一章语音过长，将在播放时逐段生成");}
-                    long bytes=file.length();for(Segment segment:result)bytes+=segment.file.length();
+                    if(++count>256){file.delete();throw new SpeechFailure("下一章语音过长，将在播放时逐段生成");}
+                    bytes+=file.length();
                     if(bytes>160L*1024L*1024L){file.delete();throw new SpeechFailure("下一章语音缓存超出本机上限，将在播放时逐段生成");}
-                    result.addLast(new Segment(start,end,file));cursor=end;
+                    // Transfer each file to the main thread as soon as it is playable.
+                    Segment segment=new Segment(start,end,file);
+                    main.post(()->{
+                        if(!sessionLive(session)||ticket!=chapterTicket||target!=currentChapter+1){discard(file);return;}
+                        if(preparedChapter==null)preparedChapter=new PreparedChapter(target,source,new ArrayDeque<>());
+                        preparedChapter.segments.addLast(segment);warmBoundary();trace("cached index="+target+" start="+start);
+                        if(offset>=text.length()&&!paused)next();
+                    });
+                    cursor=end;
                 }
                 main.post(()->{
-                    if(!sessionLive(session)||ticket!=chapterTicket||target!=currentChapter+1){deleteSegments(result);return;}
-                    chapterRequest=null;chapterPreparing=false;chapterFailed=false;preparedChapter=new PreparedChapter(target,source,result);
+                    if(!sessionLive(session)||ticket!=chapterTicket||target!=currentChapter+1)return;
+                    chapterRequest=null;chapterPreparing=false;chapterFailed=false;
                     status=offset>=text.length()?"下一章语音已准备，正在接续":"正在播放，下一章语音已准备";listener.changed();
                     if(offset>=text.length()&&!paused)next();
                 });
             }catch(Exception error){
-                deleteSegments(result);
-                final String message=safeError(error,"下一章语音预生成失败，将在播放时逐段生成");
+                trace("preload failed "+error.getClass().getSimpleName());
                 main.post(()->{
                     if(!sessionLive(session)||ticket!=chapterTicket)return;
                     chapterRequest=null;chapterPreparing=false;chapterFailed=true;status="下一章将边播边生成";listener.changed();
@@ -183,7 +198,7 @@ final class SpeechReader {
     void pause(){
         if(!active||paused)return;
         paused=true;main.removeCallbacks(progress);
-        pauseChapterPreparation();
+        releaseStandby();pauseChapterPreparation();
         try{if(player!=null&&prepared&&player.isPlaying())player.pause();}
         catch(IllegalStateException e){fail("音频暂停失败，请重新开始朗读");return;}
         // Keep the player, the current file, and the one in-flight/ready prefetch slot.
@@ -198,7 +213,7 @@ final class SpeechReader {
         chapterPreparing=false;
     }
     void stop(){
-        active=false;paused=false;preparingVoice=false;deleteSegments(preparedSegments);cancelChapterPreparation();cancel();text="";cloud=null;status="未开始";listener.range(-1,-1);listener.changed();
+        releaseStandby();active=false;paused=false;preparingVoice=false;deleteSegments(preparedSegments);cancelChapterPreparation();cancel();text="";cloud=null;status="未开始";listener.range(-1,-1);listener.changed();
     }
     void cancelVoicePreparation(){if(preparingVoice)stop();}
     void close(){if(closed)return;stop();closed=true;network.shutdownNow();chapterNetwork.shutdownNow();}
@@ -271,7 +286,7 @@ final class SpeechReader {
             c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setRequestProperty("Accept","application/json");c.setRequestProperty("Authorization","Bearer "+token);
             byte[] bytes=body.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
-            int code=c.getResponseCode();if(code!=200)throw new SpeechFailure(httpError(code));
+            int code=c.getResponseCode();trace("http="+code+" preload="+chapter);if(code==429&&timeout==60000)throw new RateLimited();if(code!=200)throw new SpeechFailure(httpError(code));
             String type=c.getContentType();
             if(type==null||!type.toLowerCase(Locale.ROOT).startsWith("application/json"))throw new SpeechFailure("MiMo 未返回预期的 JSON 音频，请检查接口");
             ByteArrayOutputStream json=new ByteArrayOutputStream();int total=0;
@@ -297,10 +312,13 @@ final class SpeechReader {
                 if(preparedChapter!=null&&preparedChapter.index==currentChapter+1){
                     PreparedChapter ready=preparedChapter;preparedChapter=null;
                     deleteSegments(preparedSegments);preparedSegments.addAll(ready.segments);
+                    // Keep the published prefix. Normal playback synthesizes the remaining tail.
+                    cancelChapterPreparation();
                     text=ready.text;currentChapter=ready.index;nextChapterIndex=-1;nextChapterText=null;chapterFailed=false;offset=0;
                     listener.chapterStarted(currentChapter,text);if(currentChapter+1<chapterCount)listener.requestChapter(currentChapter+1);next();return;
                 }
                 if(chapterFailed&&nextChapterText!=null){
+                    trace("fallback index="+(currentChapter+1));
                     text=nextChapterText;currentChapter++;nextChapterIndex=-1;nextChapterText=null;chapterFailed=false;chapterPreparing=false;offset=0;
                     listener.chapterStarted(currentChapter,text);if(currentChapter+1<chapterCount)listener.requestChapter(currentChapter+1);next();return;
                 }
@@ -321,15 +339,28 @@ final class SpeechReader {
     private void prefetch(int from){
         from=SpeechText.skipSpace(text,from);
         if(!active||paused||closed||from>=text.length()||buffered.matches(from))return;
+        if(!preparedSegments.isEmpty()&&preparedSegments.peekFirst().start==from)return;
         final int start=from,end=SpeechText.end(text,from,220);
         final int slot=buffered.begin(start,end),ticket=epoch;
         synthesize(ticket,slot,start,end,text.substring(start,end),cloud,rate);
     }
     private void receive(int ticket,int slot,int start,int end,File file,String error){
         if(!sessionLive(ticket)||!buffered.complete(slot,start,end,file,error)){discard(file);return;}
+        if(error==null)firstAudio.countDown();
         if(player==null&&!paused)next();
     }
     private File synthesizeFile(Cloud settings,String sentence,float speed,boolean chapter) throws Exception {
+        for(int attempt=0;;attempt++){
+            synthesisGate.lockInterruptibly();
+            try{return synthesizeOnce(settings,sentence,speed,chapter);}
+            catch(RateLimited limited){
+                if(attempt!=0)throw new SpeechFailure(httpError(429));
+            }finally{synthesisGate.unlock();}
+            trace("retry 429 preload="+chapter);
+            Thread.sleep(2000);
+        }
+    }
+    private File synthesizeOnce(Cloud settings,String sentence,float speed,boolean chapter) throws Exception {
         synthesisCount.incrementAndGet();
         File file=null;HttpsURLConnection c=null;
         try{
@@ -355,7 +386,7 @@ final class SpeechReader {
                 c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(45000);c.setRequestMethod("POST");c.setDoOutput(true);
                 c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setRequestProperty("Accept","audio/mpeg");c.setRequestProperty("Authorization","Bearer "+key(settings));
                 byte[] bytes=body.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);try(OutputStream out=c.getOutputStream()){out.write(bytes);}
-                int code=c.getResponseCode();if(code!=200)throw new SpeechFailure(httpError(code));String type=c.getContentType();
+                int code=c.getResponseCode();trace("http="+code+" preload="+chapter);if(code==429)throw new RateLimited();if(code!=200)throw new SpeechFailure(httpError(code));String type=c.getContentType();
                 if(type==null||!(type.toLowerCase(Locale.ROOT).startsWith("audio/")||type.toLowerCase(Locale.ROOT).startsWith("application/octet-stream")))throw new IOException();
                 file=File.createTempFile("narration-",".mp3",context.getCacheDir());int total=0;
                 try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(file)){byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1){if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();total+=n;if(total>12*1024*1024)throw new IOException();out.write(buffer,0,n);}}
@@ -372,27 +403,67 @@ final class SpeechReader {
             finally{if(file!=null)file.delete();}
         });
     }
+    // Link only the final segment to the following chapter. The queue owns the WAV.
+    private MediaPlayer standby;
+    private File standbyFile;
+    private boolean standbyReady;
+    private void releaseStandby(){
+        if(standby==null)return;
+        if(player!=null)try{player.setNextMediaPlayer(null);}catch(RuntimeException ignored){}
+        standby.release();standby=null;standbyFile=null;standbyReady=false;
+    }
+    private void warmBoundary(){
+        if(paused||player==null||!prepared||preparedChapter==null||standby!=null||
+           SpeechText.skipSpace(text,playingEnd)<text.length())return;
+        Segment head=preparedChapter.segments.peekFirst();
+        if(head==null)return;
+        try{
+            MediaPlayer current=player;
+            MediaPlayer p=new MediaPlayer();standby=p;standbyFile=head.file;
+            p.setAudioStreamType(AudioManager.STREAM_MUSIC);p.setDataSource(head.file.getAbsolutePath());
+            p.setOnErrorListener((mp,w,e)->{if(mp==standby)releaseStandby();return true;});
+            p.setOnPreparedListener(mp->{
+                if(mp!=standby||current!=player)return;
+                standbyReady=true;
+                try{current.setNextMediaPlayer(mp);trace("linked index="+(currentChapter+1));}
+                catch(RuntimeException unsupported){trace("manual handoff");}
+            });
+            p.prepareAsync();
+        }catch(Exception unavailable){releaseStandby();}
+    }
     private void play(int ticket,int end,File file){
         if(!live(ticket)){discard(file);return;}
-        playingFile=file;playingStart=offset;playingEnd=end;prepared=false;timing=null;
+        trace("prepare index="+currentChapter+" offset="+offset);playingFile=file;playingStart=offset;playingEnd=end;prepared=false;timing=null;
         try {
-            final MediaPlayer p=new MediaPlayer();player=p;p.setAudioStreamType(AudioManager.STREAM_MUSIC);p.setDataSource(file.getAbsolutePath());
+            boolean handoff=standbyReady&&standbyFile==file;
+            final MediaPlayer p;
+            if(handoff){
+                p=standby;standby=null;standbyReady=false;standbyFile=null;
+                trace("handoff running="+p.isPlaying());
+            }else{
+                releaseStandby();p=new MediaPlayer();player=p;
+                p.setAudioStreamType(AudioManager.STREAM_MUSIC);p.setDataSource(file.getAbsolutePath());
+            }
+            player=p;
             p.setOnPreparedListener(mp->{if(sessionLive(ticket)&&player==mp){
                 prepared=true;timing=SpeechTiming.create(text.substring(playingStart,playingEnd),mp.getDuration());
                 if(!paused)startPlayer(ticket,mp);
             }});
             p.setOnCompletionListener(mp->{if(sessionLive(ticket)&&player==mp){
-                main.removeCallbacks(progress);mp.release();player=null;prepared=false;timing=null;discard(file);playingFile=null;offset=end;
+                trace("complete index="+currentChapter);main.removeCallbacks(progress);mp.release();player=null;prepared=false;timing=null;discard(file);playingFile=null;offset=end;
                 if(!paused)next();
             }});
             p.setOnErrorListener((mp,what,extra)->{if(sessionLive(ticket)&&player==mp)fail("AI 音频无法播放，请确认服务返回设备支持的 MP3 或 WAV");return true;});
-            p.prepareAsync();
+            if(handoff){
+                prepared=true;timing=SpeechTiming.create(text.substring(playingStart,playingEnd),p.getDuration());
+                startPlayer(ticket,p);
+            }else p.prepareAsync();
         }catch(Exception e){fail("无法播放 AI 音频");}
     }
     private void startPlayer(int ticket,MediaPlayer mp){
         if(!live(ticket)||player!=mp||!prepared)return;
         try{
-            mp.start();status=chapterPreparing?"AI 朗读中 · 正在预生成下一章":preparedChapter!=null?"AI 朗读中 · 下一章已准备":"AI 朗读中";listener.changed();
+            if(!mp.isPlaying())mp.start();warmBoundary();trace("started index="+currentChapter+" duration="+mp.getDuration());status=chapterPreparing?"AI 朗读中 · 正在预生成下一章":preparedChapter!=null?"AI 朗读中 · 下一章已准备":"AI 朗读中";listener.changed();
             main.removeCallbacks(progress);progress.run();prefetch(playingEnd);
         }catch(IllegalStateException e){fail("无法继续 AI 音频，请重新开始朗读");}
     }

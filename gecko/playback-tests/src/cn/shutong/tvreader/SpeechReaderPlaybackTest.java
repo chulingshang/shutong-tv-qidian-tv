@@ -84,7 +84,8 @@ public final class SpeechReaderPlaybackTest {
         public Certificate[] getLocalCertificates() { return null; }
         public Certificate[] getServerCertificates() { return null; }
         public OutputStream getOutputStream() { return body; }
-        public int getResponseCode() { return 200; }
+        static boolean limitOnce;
+        public int getResponseCode() { if(limitOnce){limitOnce=false;return 429;}return 200; }
         public String getContentType() { return "application/json; charset=utf-8"; }
         public InputStream getInputStream() {
             byte[] wav=new byte[44];System.arraycopy("RIFF".getBytes(StandardCharsets.US_ASCII),0,wav,0,4);System.arraycopy("WAVE".getBytes(StandardCharsets.US_ASCII),0,wav,8,4);
@@ -275,19 +276,54 @@ public final class SpeechReaderPlaybackTest {
             Object prepared=get(f.reader,"preparedChapter");check(prepared!=null,"complete next chapter is retained in chapter slot");
             @SuppressWarnings("unchecked") ArrayDeque<Object> segments=(ArrayDeque<Object>)get(prepared,"segments");check(segments.size()>1,"next chapter is split into speech segments");
             File firstChapterFile=(File)get(segments.peekFirst(),"file");check(firstChapterFile.exists(),"prefetched chapter audio exists in device cache");
+            check(MediaPlayer.instances.size()==2,"next chapter player prepared before boundary");
+            MediaPlayer standby=MediaPlayer.instances.get(1);standby.firePrepared();Handler.flush();
+            check(first.linked==standby&&!standby.playing,"standby linked without early playback");
             first.fireCompletion();Handler.flush();
+            check(standby.playing&&standby.starts==1,"automatic handoff starts exactly once");
             equal(List.of("1:"+nextText),f.events.chapterBodies,"chapter callback occurs after next audio preparation");
             equal(1,get(f.reader,"currentChapter"),"speech session advanced chapter index");
             equal(List.of(1),f.events.chapterRequests,"last chapter does not request beyond book boundary");
             MediaPlayer second=f.player();check(second!=null&&second!=first,"chapter boundary immediately creates next player");
             equal(firstChapterFile.getAbsolutePath(),second.dataSource,"playback consumes first prefetched chapter WAV");
-            f.prepare();
             while(f.reader.active()){
                 MediaPlayer current=f.player();if(current==null)break;
                 if(!f.network.tasks.isEmpty())f.arrive();current.fireCompletion();Handler.flush();
             }
             check(!f.reader.active(),"last chapter completes without looping");equal(1,f.events.finished,"book completion reported once");drainedDeletes();
             check(!firstChapterFile.exists(),"played chapter WAV is deleted after playback");f.healthy();
+        }
+    }
+    static void throttledPreload() throws Exception {
+        try(Fixture f=new Fixture()){
+            f.reader.start("Current.",0,1f,CLOUD,0,2);
+            f.reader.prepareChapter(1,"Following.");
+            CountDownLatch gate=(CountDownLatch)get(f.reader,"firstAudio");
+            equal(1L,gate.getCount(),"preload waits for initial synthesis");
+            f.arrive();MediaPlayer first=f.prepare();
+            equal(0L,gate.getCount(),"first audio opens preload gate");
+            FakeHttps.limitOnce=true;
+            f.chapterNetwork.runNext();Handler.flush();
+            equal(3,requests.size(),"one retry after 429");
+            MediaPlayer standby=MediaPlayer.instances.get(1);
+            standby.firePrepared();Handler.flush();
+            check(first.linked==standby,"retry supplies playable audio");
+            f.reader.pause();
+            check(standby.released&&first.linked==null,"pause detaches queued player");
+            f.reader.resume();
+            check(MediaPlayer.instances.size()==3,"resume prepares cached file again");
+            f.reader.stop();drainedDeletes();f.healthy();
+        }finally{FakeHttps.limitOnce=false;}
+    }
+    static void partialChapter() throws Exception {
+        try(Fixture f=new Fixture()) {
+            f.reader.start("Current.",0,1f,CLOUD,0,2);f.arrive();MediaPlayer first=f.prepare();
+            f.reader.prepareChapter(1,"Next sentence. ".repeat(46));
+            first.fireCompletion();Handler.flush();
+            f.chapterNetwork.runNext();Handler.flush();
+            check(f.prepare().playing,"first published segment starts playback");
+            equal(2,f.network.submitted,"tail uses normal prefetch after first segment handoff");
+            f.reader.stop();drainedDeletes();f.healthy();
         }
     }
     static void followingChapterPreparationDoesNotDeleteCurrentAudioQueue() throws Exception {
@@ -299,6 +335,7 @@ public final class SpeechReaderPlaybackTest {
             first.fireCompletion();Handler.flush();MediaPlayer chapterPlayer=f.player();check(chapterPlayer!=null&&chapterPlayer!=first,"next chapter starts at prior chapter boundary");
             @SuppressWarnings("unchecked") ArrayDeque<Object> currentQueue=(ArrayDeque<Object>)get(f.reader,"preparedSegments");
             check(!currentQueue.isEmpty(),"remaining next-chapter WAV segments become active queue");
+            f.prepare();equal(1,f.network.submitted,"cached chapter segment is not requested twice");
             File queued=(File)get(currentQueue.peekFirst(),"file");f.reader.prepareChapter(2,"第三章也已提前生成。".repeat(3));
             check(currentQueue.size()==segments.size()-1,"starting the following pre-generation keeps queued playback segments");
             check(queued.exists(),"current playback WAV remains available while following chapter generates");
@@ -341,6 +378,8 @@ public final class SpeechReaderPlaybackTest {
         run("restarted session rejects old queued WAV",SpeechReaderPlaybackTest::restartedSessionRejectsOldQueuedResult);
         run("natural completion cleans final audio and finishes once",SpeechReaderPlaybackTest::normalCompletionClearsRangeAndFinishesOnce);
         run("next chapter audio is prepared and auto-played",SpeechReaderPlaybackTest::nextChapterIsPreparedAndPlayedContinuously);
+        run("throttled preload",SpeechReaderPlaybackTest::throttledPreload);
+        run("partial chapter",SpeechReaderPlaybackTest::partialChapter);
         run("following chapter preparation preserves queued playback",SpeechReaderPlaybackTest::followingChapterPreparationDoesNotDeleteCurrentAudioQueue);
         run("pause cancels and resume restarts next-chapter generation",SpeechReaderPlaybackTest::pauseCancelsAndResumeRestartsChapterPreparation);
         System.out.println("SpeechReader playback regression: "+passed+" tests, "+assertions+" assertions passed");

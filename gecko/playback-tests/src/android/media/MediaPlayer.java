@@ -17,6 +17,8 @@ public final class MediaPlayer {
     public void setOnPreparedListener(OnPreparedListener listener) { onPrepared=listener; }
     public void setOnCompletionListener(OnCompletionListener listener) { onCompletion=listener; }
     public void setOnErrorListener(OnErrorListener listener) { onError=listener; }
+    public MediaPlayer linked;
+    public void setNextMediaPlayer(MediaPlayer next){alive();linked=next;}
     public void prepareAsync() { alive();preparing=true; }
     public void start() { alive();if(!ready)throw new IllegalStateException("not prepared");playing=true;starts++; }
     public void pause() { alive();if(!ready)throw new IllegalStateException("not prepared");playing=false;pauses++; }
@@ -25,6 +27,6 @@ public final class MediaPlayer {
     public int getCurrentPosition() { alive();return position; }
     public void release() { released=true;playing=false;releases++; }
     public void firePrepared() { new Handler(Looper.getMainLooper()).post(() -> {preparing=false;ready=true;if(onPrepared!=null)onPrepared.onPrepared(this);}); }
-    public void fireCompletion() { new Handler(Looper.getMainLooper()).post(() -> {playing=false;if(onCompletion!=null)onCompletion.onCompletion(this);}); }
+    public void fireCompletion() { new Handler(Looper.getMainLooper()).post(() -> {playing=false;if(linked!=null)linked.start();if(onCompletion!=null)onCompletion.onCompletion(this);}); }
     public void fireError() { new Handler(Looper.getMainLooper()).post(() -> {if(onError!=null)onError.onError(this,1,0);}); }
 }

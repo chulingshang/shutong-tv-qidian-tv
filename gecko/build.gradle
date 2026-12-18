@@ -1,6 +1,6 @@
 plugins { id 'com.android.application' version '8.7.3' }
 android { namespace 'cn.shutong.kerneltest'; compileSdk 36
-  defaultConfig { applicationId 'cn.shutong.kerneltest'; minSdk 22; targetSdk 34; versionCode 27; versionName '0.6.16-A'; ndk { abiFilters 'armeabi-v7a' } }
+  defaultConfig { applicationId 'cn.shutong.kerneltest'; minSdk 22; targetSdk 34; versionCode 31; versionName '0.6.18-A'; ndk { abiFilters 'armeabi-v7a' } }
  packaging { jniLibs { useLegacyPackaging true } }
 }
 // API 22 probe: pin AndroidX Core to the AGP 8.7 compatible release.

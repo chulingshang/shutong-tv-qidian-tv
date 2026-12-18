@@ -25,3 +25,6 @@ rollback-010/
 res/
 jsoup.jar
 patch011.py
+
+!gecko/src/main/res/
+!gecko/playback-tests/src/android/content/res/
